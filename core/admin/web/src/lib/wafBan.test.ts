@@ -4,6 +4,9 @@ import {
   NAT_WARNING_UA_THRESHOLD,
   banErrorCode,
   banHosts,
+  banKindLabel,
+  normalizeBanRow,
+  normalizeBanRows,
   buildBanPayload,
   buildImpactWarnings,
   describeBanError,
@@ -395,5 +398,63 @@ describe('BAN_TTL_PRESETS', () => {
     expect(byValue['24h']).toBe(86400)
     expect(byValue['7d']).toBe(604800)
     expect(byValue['forever']).toBe(0)
+  })
+})
+
+describe('normalizeBanRow', () => {
+  const full = {
+    id: 7,
+    kind: 'ua_contains',
+    value: 'sqlmap',
+    hosts: ['api.example.com'],
+    scope: 'hosts',
+    reason: '扫描器',
+    source: 'manual',
+    actor: 'admin',
+    hits: 12,
+    enabled: true,
+    expires_at: '2026-01-02T03:04:05+08:00',
+    active: true,
+    created_at: '2026-01-01T00:00:00+08:00',
+  }
+
+  it('passes a well-formed row through unchanged', () => {
+    expect(normalizeBanRow(full)).toEqual(full)
+  })
+
+  it('turns null hosts (Go nil slice) into an empty array', () => {
+    const row = normalizeBanRow({ ...full, hosts: null })
+    expect(row.hosts).toEqual([])
+    expect(Array.isArray(row.hosts)).toBe(true)
+  })
+
+  it('survives a completely empty payload', () => {
+    const row = normalizeBanRow(null)
+    expect(row.hosts).toEqual([])
+    expect(row.hits).toBe(0)
+    expect(row.scope).toBe('global')
+    expect(row.expires_at).toBeNull()
+    expect(row.hosts?.length).toBe(0)
+  })
+
+  it('coerces wrong scalar types instead of throwing', () => {
+    const row = normalizeBanRow({ ...full, id: 'abc', hits: null, reason: 42, enabled: null })
+    expect(row.id).toBe(0)
+    expect(row.hits).toBe(0)
+    expect(row.reason).toBe('')
+    expect(row.enabled).toBe(true)
+  })
+
+  it('keeps an unknown kind readable via banKindLabel', () => {
+    const row = normalizeBanRow({ ...full, kind: 'path_contains' })
+    expect(row.kind).toBe('path_contains')
+    expect(banKindLabel(row.kind)).toBe('path_contains')
+    expect(banKindLabel('ip_cidr')).toBe('CIDR')
+  })
+
+  it('normalizeBanRows guards non-array payloads', () => {
+    expect(normalizeBanRows(null)).toEqual([])
+    expect(normalizeBanRows({ result: [] })).toEqual([])
+    expect(normalizeBanRows([{ ...full, hosts: null }])[0].hosts).toEqual([])
   })
 })

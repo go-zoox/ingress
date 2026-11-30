@@ -1,3 +1,4 @@
+import { normalizeBanRow, normalizeBanRows } from '../lib/wafBan'
 import type { BanCreateInput, WAFBanPreview, WAFBanRow } from '../lib/wafBan'
 
 export type { WAFBanRow, WAFBanPreview, BanCreateInput }
@@ -124,19 +125,21 @@ export const api = {
     if (params?.keyword) q.set('keyword', params.keyword)
     if (params?.limit) q.set('limit', String(params.limit))
     const qs = q.toString()
-    return request<WAFBanRow[]>(`/waf/bans${qs ? `?${qs}` : ''}`)
+    // Normalize at the boundary: a null/missing field must never reach the page.
+    return request<unknown>(`/waf/bans${qs ? `?${qs}` : ''}`).then(normalizeBanRows)
   },
-  wafBan: (id: number) => request<WAFBanRow>(`/waf/bans/${id}`),
+  wafBan: (id: number) => request<unknown>(`/waf/bans/${id}`).then(normalizeBanRow),
   createWafBan: (input: BanCreateInput) =>
-    request<WAFBanRow>('/waf/bans', { method: 'POST', body: JSON.stringify(input) }),
+    request<unknown>('/waf/bans', { method: 'POST', body: JSON.stringify(input) }).then(normalizeBanRow),
   updateWafBan: (id: number, input: { ttl_seconds?: number; enabled?: boolean; confirm_permanent?: boolean }) =>
-    request<WAFBanRow>(`/waf/bans/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+    request<unknown>(`/waf/bans/${id}`, { method: 'PATCH', body: JSON.stringify(input) }).then(normalizeBanRow),
   deleteWafBan: (id: number) => request<{ ok: boolean }>(`/waf/bans/${id}`, { method: 'DELETE' }),
   previewWafBan: (input: BanCreateInput) =>
     request<WAFBanPreview>('/waf/bans/preview', { method: 'POST', body: JSON.stringify(input) }),
   clearDemoWafEvents: () =>
     request<{ ok: boolean; deleted: number }>('/waf/events/demo-seed', { method: 'DELETE' }),
-  wafHosts: () => request<string[]>('/waf/hosts'),
+  wafHosts: () =>
+    request<unknown>('/waf/hosts').then((v) => (Array.isArray(v) ? v.filter((h): h is string => typeof h === 'string') : [])),
   wafRules: () => request<string[]>('/waf/rules'),
   wafRulesCatalog: () => request<WAFRuleDetail[]>('/waf/rules/catalog'),
   wafVisualization: (params?: {

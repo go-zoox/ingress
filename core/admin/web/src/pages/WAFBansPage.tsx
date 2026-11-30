@@ -5,7 +5,7 @@ import { BanDetailDrawer } from '../components/ban/BanDetailDrawer'
 import { api } from '../api/client'
 import type { WAFBanRow } from '../lib/wafBan'
 import {
-  BAN_KIND_LABELS,
+  banKindLabel,
   banHosts,
   describeBanError,
   describeScope,
@@ -224,7 +224,7 @@ export function WAFBansPage() {
                     return (
                       <tr key={row.id}>
                         <td>
-                          <span className="badge badge-kind">{BAN_KIND_LABELS[row.kind]}</span>
+                          <span className="badge badge-kind">{banKindLabel(row.kind)}</span>
                         </td>
                         <td className="ban-value-cell">
                           {row.value}

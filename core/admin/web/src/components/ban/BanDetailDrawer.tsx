@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Drawer } from '../Drawer'
 import { api } from '../../api/client'
 import type { WAFBanRow } from '../../lib/wafBan'
-import { BAN_KIND_LABELS, describeBanError, describeScope, formatRemaining } from '../../lib/wafBan'
+import { banKindLabel, describeBanError, describeScope, formatRemaining } from '../../lib/wafBan'
 
 type Props = {
   banId: number | null
@@ -90,7 +90,7 @@ export function BanDetailDrawer({ banId, open, onClose, onChanged }: Props) {
           <p className="section-title">封禁目标</p>
           <div className="ban-target-card">
             <div className="ban-target-row">
-              <span className="badge badge-kind">{BAN_KIND_LABELS[row.kind]}</span>
+              <span className="badge badge-kind">{banKindLabel(row.kind)}</span>
               <span className="ban-target-value">{row.value}</span>
             </div>
             {row.reason ? <div className="ban-target-meta">{row.reason}</div> : null}

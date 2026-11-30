@@ -35,6 +35,44 @@ export function banHosts(row: Pick<WAFBanRow, 'hosts'>): string[] {
   return Array.isArray(row.hosts) ? row.hosts : []
 }
 
+/**
+ * Collapses an arbitrary API payload into a row the page can render safely.
+ *
+ * Go encodes a nil `[]string` as `null`, old rows may miss fields entirely and
+ * a stale client may be talking to a newer server. A single unexpected shape
+ * used to unmount the whole React tree (blank page), so normalization happens
+ * once here, at the data boundary: callers may then rely on the declared types.
+ */
+export function normalizeBanRow(raw: unknown): WAFBanRow {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+  return {
+    id: Number(r.id) || 0,
+    kind: (str(r.kind) || 'ip') as BanKind,
+    value: str(r.value),
+    hosts: Array.isArray(r.hosts) ? r.hosts.filter((h): h is string => typeof h === 'string') : [],
+    scope: r.scope === 'hosts' ? 'hosts' : 'global',
+    reason: str(r.reason),
+    source: str(r.source),
+    actor: str(r.actor),
+    hits: Number(r.hits) || 0,
+    enabled: r.enabled !== false,
+    expires_at: str(r.expires_at) || null,
+    active: r.active !== false,
+    created_at: str(r.created_at),
+  }
+}
+
+/** Normalizes a list payload; anything that is not an array becomes empty. */
+export function normalizeBanRows(raw: unknown): WAFBanRow[] {
+  return Array.isArray(raw) ? raw.map(normalizeBanRow) : []
+}
+
+/** Display label for a ban kind, tolerating kinds added by a newer backend. */
+export function banKindLabel(kind: string): string {
+  return BAN_KIND_LABELS[kind as BanKind] ?? kind
+}
+
 /** Impact preview returned by POST /waf/bans/preview. */
 export type WAFBanPreview = {
   kind: BanKind

@@ -7862,3 +7862,44 @@ tr.row-flash {
   font-size: 12px;
   width: 200px;
 }
+
+/* ---------- 渲染异常兜底（ErrorBoundary） ---------- */
+.error-boundary {
+  max-width: 860px;
+}
+
+.error-boundary-message {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-bottom: 8px;
+}
+
+.error-boundary-detail {
+  margin: 10px 0 4px;
+  font-size: 12px;
+}
+
+.error-boundary-detail > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.error-boundary-detail > pre {
+  margin-top: 8px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-inset, rgba(127, 127, 127, 0.08));
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.error-boundary-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}

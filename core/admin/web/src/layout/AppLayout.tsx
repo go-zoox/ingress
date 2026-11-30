@@ -5,6 +5,7 @@ import { isNavBadgeKey, navIcon } from './navConfig'
 import { useNavigation } from '../hooks/useNavigation'
 import { useNavBadges } from '../hooks/useNavBadges'
 import { useAuth } from '../context/AuthContext'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { SettingsMenu } from '../components/SettingsMenu'
 import { NotificationMenu } from '../components/NotificationMenu'
 import { NotificationProvider } from '../context/NotificationContext'
@@ -180,7 +181,9 @@ export function AppLayout() {
             />
           </div>
           <div className="main-body">
-            <Outlet key={location.pathname} />
+            <ErrorBoundary key={location.pathname} scope="页面" resetKey={location.pathname}>
+              <Outlet key={location.pathname} />
+            </ErrorBoundary>
           </div>
         </main>
       </div>
