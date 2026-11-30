@@ -3,7 +3,7 @@
 Ingress can run a **first-version WAF** on matched routes **after routing** and **before** redirects, handlers, or upstream proxies. It covers:
 
 - **IP lists** (`deny` then optional `allow` gate).
-- **Route-level IP allowlist** (`rules[].waf.allow` per host; see [Route-level IP allowlist](#route-level-ip-allowlist-per-host)).
+- **Route-level IP allowlist** (`rules[].waf.allow` per host, with optional public paths via `allow_bypass_paths`; see [Route-level IP allowlist](#route-level-ip-allowlist-per-host)).
 - **Runtime ban list** (IP / CIDR / User-Agent, managed from the Admin Console; see [Runtime ban list](#runtime-ban-list)).
 - **Host allowlist** (`allow_hosts`): listed hosts skip all WAF phases (IP lists and signatures).
 - **Per-rule host allowlist** (`rules[].allow_hosts`): listed hosts skip **that rule only**; other rules still run.
@@ -50,6 +50,12 @@ rules:
         - 10.0.0.0/8
         - 192.168.0.0/16
         - 203.0.113.7/32
+      # A non-allowlisted client may still reach these paths (health checks,
+      # callbacks, public assets). Deny and signatures keep applying.
+      allow_bypass_paths:
+        - /healthz$
+        - /ready$
+        - /public/
       # deny:                  # optional; wins over allow
       #   - 203.0.113.66/32
 ```
@@ -62,7 +68,18 @@ Semantics:
 | `allow` non-empty | only sources matching `allow` pass; everything else gets **403** |
 | `deny` non-empty | matching sources are always blocked (even if also in `allow`) |
 | `allow` empty + `deny` non-empty | deny-only blacklist (advanced) |
+| `allow_bypass_paths` non-empty | matching request paths skip **only** the `allow` gate (public endpoints); `deny`, signatures, rate limits and the runtime ban list still apply |
+| `allow_bypass_paths` set with an empty `allow`, or with the route WAF disabled | `ingress validate` fails — the bypass would otherwise be a silent no-op |
 | `allow`/`deny` set but the route WAF is not enabled | `ingress validate` fails with an explicit error — the allowlist is never a silent no-op |
+
+Public paths (`allow_bypass_paths`):
+
+- Each entry is a **Go regexp** matched against the canonical request path (`ctx.Path`, no query). The compiler prepends `^`; write `/healthz$` for an exact match and `/public/` for a prefix. `/public/*` is **not** a wildcard.
+- `allow_bypass_paths` supports a **global baseline** (`waf.allow_bypass_paths`) plus a **per-route override** (`rules[].waf.allow_bypass_paths`), exactly like `allow` / `deny`.
+- The bypass applies to the **merged** allowlist: a route can add public paths while inheriting the global `waf.allow`.
+- Only canonical paths qualify: paths containing `//`, `.` / `..` segments, backslashes, NUL, or encoded separators (`%2e`, `%2f`, `%5c`) **never** bypass — a request cannot be smuggled past a protected path.
+- Empty entries and invalid regexps fail `ingress validate`. A route with public paths but no effective `allow` is rejected.
+- `deny` still wins on public paths; WAF signatures, per-route `rate_limit`, maintenance and the runtime ban list are unaffected.
 
 Client IP resolution (security-critical):
 
@@ -73,15 +90,15 @@ Client IP resolution (security-critical):
 Blocking and observability:
 
 - Blocked requests receive **403** and reuse the configured [`error_pages`](./configuration.md) 403 page.
-- Access log: `waf_block=1`.
+- Access log: `waf_block=1`; when a public path lets a non-allowlisted client through, the line additionally carries `ip_allow_bypass=1`.
 - WAF log: `[waf block] phase=ip allow` (or `phase=ip deny`) with the resolved `client_ip`.
 - WAF events: `rule=ip allow` / `rule=ip deny` (visible in the Admin Console).
 
 Admin Console:
 
-- **Route editor → IP 白名单**: allow/deny lists, trusted-proxy inheritance, 403 response, and a built-in **trial** (`RemoteAddr` + `X-Forwarded-For` → allow/deny with reason).
+- **Route editor → IP 白名单**: allow/deny lists, public paths (`allow_bypass_paths`), trusted-proxy inheritance, 403 response, and a built-in **trial** (`RemoteAddr` + `X-Forwarded-For` + request path → allow / deny / public-path bypass with reason).
 - **WAF module**: `trusted_proxies` editor with the rightmost-untrusted algorithm documented.
-- Route list and route detail show the allowlist state (`allow n` / `未限制`).
+- Route list and route detail show the allowlist state (`allow n`, `公开 n`).
 
 Runnable files: [`examples/ip-allowlist/`](https://github.com/go-zoox/ingress/tree/master/examples/ip-allowlist).
 

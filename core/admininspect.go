@@ -16,8 +16,10 @@ type IPAllowlistSummary struct {
 	Enabled     bool     `json:"enabled"`
 	Allow       []string `json:"allow,omitempty"`
 	Deny        []string `json:"deny,omitempty"`
+	AllowBypassPaths []string `json:"allow_bypass_paths,omitempty"`
 	AllowCount  int      `json:"allow_count"`
 	DenyCount   int      `json:"deny_count"`
+	BypassCount int      `json:"bypass_count"`
 	BlockStatus int      `json:"block_status"`
 }
 
@@ -112,11 +114,13 @@ func describeIPAllowlist(global rule.WAF, r *rule.Rule, ruleIdx int) (IPAllowlis
 		return IPAllowlistSummary{}, err
 	}
 	out := IPAllowlistSummary{
-		Allow:       merged.Allow,
-		Deny:        merged.Deny,
-		AllowCount:  len(merged.Allow),
-		DenyCount:   len(merged.Deny),
-		BlockStatus: int(merged.BlockStatusCode),
+		Allow:            merged.Allow,
+		Deny:             merged.Deny,
+		AllowBypassPaths: merged.AllowBypassPaths,
+		AllowCount:       len(merged.Allow),
+		DenyCount:        len(merged.Deny),
+		BypassCount:      len(merged.AllowBypassPaths),
+		BlockStatus:      int(merged.BlockStatusCode),
 	}
 	if out.BlockStatus <= 0 {
 		out.BlockStatus = 403

@@ -401,16 +401,18 @@ func validateHandler(handler rule.Handler, ruleIdx int, host, pathPattern string
 }
 
 // validateRuleWAFIPAllowlist rejects a per-route IP allowlist that would be a
-// silent no-op: rules[].waf.allow/deny configured while WAF is not enabled for
-// that rule. Global waf.allow/deny are left alone (backward compatible).
+// silent no-op: rules[].waf.allow/deny/allow_bypass_paths configured while WAF
+// is not enabled for that rule, or allow_bypass_paths with no allow list to
+// bypass. Global waf.allow/deny are left alone (backward compatible).
 func validateRuleWAFIPAllowlist(cfg *Config, ruleIdx int) error {
 	r := &cfg.Rules[ruleIdx]
 	if len(r.WAFPatch) == 0 {
 		return nil
 	}
-	_, hasAllow := r.WAFPatch["allow"]
-	_, hasDeny := r.WAFPatch["deny"]
-	if !hasAllow && !hasDeny {
+	hasAllow := wafPatchHasValues(r.WAFPatch, "allow")
+	hasDeny := wafPatchHasValues(r.WAFPatch, "deny")
+	hasBypass := wafPatchHasValues(r.WAFPatch, "allow_bypass_paths")
+	if !hasAllow && !hasDeny && !hasBypass {
 		return nil
 	}
 	merged, err := waf.MergePatch(cfg.WAF, r.WAFPatch, ruleIdx)
@@ -418,11 +420,63 @@ func validateRuleWAFIPAllowlist(cfg *Config, ruleIdx int) error {
 		return fmt.Errorf("rules[%d].waf: %w", ruleIdx, err)
 	}
 	if merged.Enabled {
+		if len(merged.AllowBypassPaths) > 0 && countNonEmptyWAFList(merged.Allow) == 0 {
+			return fmt.Errorf(
+				"rules[%d].waf: allow_bypass_paths is set but allow is empty; "+
+					"the bypass would have no effect (add an allow entry or remove allow_bypass_paths)",
+				ruleIdx,
+			)
+		}
 		return nil
 	}
-	return fmt.Errorf(
-		"rules[%d].waf: allow/deny is set but WAF is not enabled for this rule; "+
-			"add rules[%d].waf.enabled: true (or enable global waf)",
-		ruleIdx, ruleIdx,
-	)
+	if !merged.Enabled {
+		keys := "allow/deny"
+		if !hasAllow && !hasDeny {
+			keys = "allow_bypass_paths"
+		}
+		return fmt.Errorf(
+			"rules[%d].waf: %s is set but WAF is not enabled for this rule; "+
+				"add rules[%d].waf.enabled: true (or enable global waf)",
+			ruleIdx, keys, ruleIdx,
+		)
+	}
+	return nil
+}
+
+func countNonEmptyWAFList(list []string) int {
+	n := 0
+	for _, entry := range list {
+		if strings.TrimSpace(entry) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// wafPatchHasValues reports whether a raw per-route WAF patch key carries at
+// least one non-empty value. Empty lists are treated as absent so that
+// `allow: []` / `allow_bypass_paths: []` stay a no-op instead of tripping the
+// silent-no-op guard.
+func wafPatchHasValues(patch map[string]any, key string) bool {
+	switch v := patch[key].(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case []string:
+		return countNonEmptyWAFList(v) > 0
+	case []any:
+		for _, entry := range v {
+			if s, ok := entry.(string); ok {
+				if strings.TrimSpace(s) != "" {
+					return true
+				}
+				continue
+			}
+			if entry != nil && strings.TrimSpace(fmt.Sprint(entry)) != "" {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }

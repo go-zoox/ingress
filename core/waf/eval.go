@@ -9,15 +9,30 @@ import (
 	"github.com/go-zoox/logger"
 )
 
+// Result reports the outcome of the WAF check for one request.
+type Result struct {
+	// Blocked is true when the request must be terminated with the WAF response.
+	Blocked bool
+	// IPAllowBypass is true when the IP allow gate would have blocked the
+	// request but an allow_bypass_paths match let it through.
+	IPAllowBypass bool
+}
+
 // CheckRequest returns whether the proxy middleware should terminate with the WAF block response.
 // If reportFn is non-nil, it is called for each block/audit hit with the action, rule/phase, and client IP.
 func CheckRequest(p *Profile, r *http.Request, hostname, path, method string, reportFn func(action string, rule string, cliIP string)) bool {
+	return CheckRequestWithMeta(p, r, hostname, path, method, reportFn).Blocked
+}
+
+// CheckRequestWithMeta is CheckRequest plus metadata for access logging.
+func CheckRequestWithMeta(p *Profile, r *http.Request, hostname, path, method string, reportFn func(action string, rule string, cliIP string)) Result {
+	var res Result
 	if p == nil || !p.Enabled || r == nil {
-		return false
+		return res
 	}
 
 	if hostMatchesAllowList(hostname, p.allowHosts) {
-		return false
+		return res
 	}
 
 	cli := clientIP(r, p.TrustProxy, p.XFFIndex, p.trustedNets)
@@ -25,13 +40,19 @@ func CheckRequest(p *Profile, r *http.Request, hostname, path, method string, re
 	if len(p.denyNet) > 0 && ipMatchesNets(cli, p.denyNet) {
 		stop := !p.GlobalLogOnly
 		logHit(stop, "ip deny", hostname, path, method, cli, reportFn)
-		return stop
+		res.Blocked = stop
+		return res
 	}
 
 	if len(p.allowNet) > 0 && !ipMatchesNets(cli, p.allowNet) {
-		stop := !p.GlobalLogOnly
-		logHit(stop, "ip allow", hostname, path, method, cli, reportFn)
-		return stop
+		if p.matchesAllowBypassPath(path) {
+			res.IPAllowBypass = true
+		} else {
+			stop := !p.GlobalLogOnly
+			logHit(stop, "ip allow", hostname, path, method, cli, reportFn)
+			res.Blocked = stop
+			return res
+		}
 	}
 
 	rawQuery := r.URL.RawQuery
@@ -46,16 +67,67 @@ func CheckRequest(p *Profile, r *http.Request, hostname, path, method string, re
 		switch act {
 		case ActionPass:
 			logHitWithAction(ActionPass, "sig "+sr.id, hostname, path, method, cli, reportFn)
-			return false
+			return res
 		case ActionAudit:
 			logHitWithAction(ActionAudit, "sig "+sr.id, hostname, path, method, cli, reportFn)
 			continue
 		default:
 			logHitWithAction(ActionBlock, "sig "+sr.id, hostname, path, method, cli, reportFn)
+			res.Blocked = true
+			return res
+		}
+	}
+	return res
+}
+
+// matchesAllowBypassPath reports whether path is canonical and matches one of
+// the configured allow_bypass_paths regexps. Non-canonical paths never bypass:
+// an upstream that normalizes them could otherwise expose a protected path.
+func (p *Profile) matchesAllowBypassPath(path string) bool {
+	if p == nil || len(p.bypassAllow) == 0 {
+		return false
+	}
+	if !isCanonicalRequestPath(path) {
+		return false
+	}
+	for _, re := range p.bypassAllow {
+		if re != nil && re.MatchString(path) {
 			return true
 		}
 	}
 	return false
+}
+
+// isCanonicalRequestPath is a deliberately conservative check. Paths carrying
+// dot segments, doubled or back slashes, NUL, or encoded separators are never
+// exempt from the IP allowlist, because upstream normalization may turn them
+// into a protected path.
+func isCanonicalRequestPath(path string) bool {
+	if path == "" || path[0] != '/' {
+		return false
+	}
+	if strings.ContainsAny(path, "\\\x00") {
+		return false
+	}
+	if strings.Contains(path, "//") {
+		return false
+	}
+	lower := strings.ToLower(path)
+	for _, enc := range []string{"%2e", "%2f", "%5c"} {
+		if strings.Contains(lower, enc) {
+			return false
+		}
+	}
+	trimmed := strings.TrimSuffix(path, "/")
+	if trimmed == "" {
+		return true
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func logHit(stop bool, phase, hostname, path, method string, cli net.IP, reportFn func(action string, rule string, cliIP string)) {

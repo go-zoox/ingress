@@ -15,6 +15,7 @@ type accessLogMeta struct {
 	BanBlock               bool
 	RateLimitBlock         bool
 	MaintenanceBlock       bool
+	IPAllowBypass          bool
 	UpstreamStatus         int
 	UpstreamResponseLength int64
 	UpstreamResponseTime   time.Duration
@@ -118,7 +119,7 @@ func buildAccessLogExtraFields(req *http.Request, meta accessLogMeta) string {
 		maintenanceBlock = 1
 	}
 
-	return fmt.Sprintf(
+	line := fmt.Sprintf(
 		"cache_hit=%d waf_block=%d ban_block=%d rate_limit_block=%d maintenance_block=%d real_ip=%s referer=%s ua=%s xff=%s tls_protocol=%s tls_cipher=%s upstream_status=%d upstream_response_length=%d upstream_response_time=%s",
 		cacheHit,
 		wafBlock,
@@ -135,6 +136,10 @@ func buildAccessLogExtraFields(req *http.Request, meta accessLogMeta) string {
 		meta.UpstreamResponseLength,
 		formatAccessDuration(meta.UpstreamResponseTime),
 	)
+	if meta.IPAllowBypass {
+		line += " ip_allow_bypass=1"
+	}
+	return line
 }
 
 func accessLogFieldValue(v string) string {

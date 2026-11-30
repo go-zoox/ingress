@@ -32,6 +32,10 @@ type WAF struct {
 	// TrustedProxies lists CIDRs of reverse proxies whose X-Forwarded-For header
 	// is trusted for client IP resolution. Empty means only RemoteAddr is used.
 	TrustedProxies []string `config:"trusted_proxies"`
+	// AllowBypassPaths lists Go regexps (a leading ^ is added at compile time)
+	// whose matching request paths skip the IP allow gate. deny, signatures and
+	// the runtime ban list still apply. Empty means no bypass.
+	AllowBypassPaths []string `config:"allow_bypass_paths"`
 	// AllowHosts lists host patterns that skip all WAF phases (exact, wildcard *, or regex auto).
 	AllowHosts []string  `config:"allow_hosts"`
 	Rules      []WAFRule `config:"rules"`

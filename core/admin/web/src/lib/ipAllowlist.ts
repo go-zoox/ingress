@@ -171,6 +171,101 @@ export function evaluateAllowlist(allow: string[], deny: string[], clientIP: str
   return { allowed: false, reason: '未命中 allow' }
 }
 
+/** Compiles a Go-style path regexp for the browser trial (auto `^`, `(?i)`, `(?P<`). */
+function compileBypassRegex(pattern: string): RegExp | null {
+  let source = pattern.trim()
+  if (!source) return null
+  let flags = ''
+  const inline = source.match(/^\(\?([a-zA-Z]+)\)/)
+  if (inline) {
+    for (const ch of inline[1]) if ('ims'.includes(ch)) flags += ch
+    source = source.slice(inline[0].length)
+  }
+  source = source.replace(/\(\?P</g, '(?<')
+  try {
+    return new RegExp('^' + source, flags)
+  } catch {
+    try {
+      return new RegExp('^' + source, flags + 'u')
+    } catch {
+      return null
+    }
+  }
+}
+
+/**
+ * Whether a public-path pattern is usable. The backend prepends `^` to a Go
+ * regexp, so the pattern must start with `/`; JS cannot parse every Go-only
+ * construct (`[[:alpha:]]`), so those are accepted and left to server validation.
+ */
+export function isValidBypassPattern(pattern: string): boolean {
+  const p = pattern.trim()
+  if (!p || !p.startsWith('/')) return false
+  if (compileBypassRegex(p)) return true
+  return /\[\[:|\\p\{[A-Za-z]+\}|\\p[A-Z]/.test(p)
+}
+
+/** Whether every public-path pattern looks valid. */
+export function bypassPathsValid(patterns: string[]): boolean {
+  return patterns.every((p) => isValidBypassPattern(p))
+}
+
+/**
+ * Mirrors core/waf.isCanonicalRequestPath: only canonical request paths may
+ * bypass the IP allowlist (dot segments, duplicate slashes and encoded
+ * separators are rejected so a bypass cannot be smuggled past a protected path).
+ */
+export function isCanonicalRequestPath(path: string): boolean {
+  if (!path.startsWith('/')) return false
+  if (path.includes('\\') || path.includes('\u0000')) return false
+  if (path.includes('//')) return false
+  if (/%2e|%2f|%5c/i.test(path)) return false
+  const trimmed = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+  return trimmed.split('/').every((segment) => segment !== '.' && segment !== '..')
+}
+
+export type RequestDecision = AllowlistDecision & {
+  /** True only when a non-allowlisted client was let through by a public path. */
+  bypassed: boolean
+  matchedBypass?: string
+}
+
+/**
+ * Full request-level decision: deny first, then the allowlist gate, where a
+ * canonical public path may skip the allow gate. Signatures still run later.
+ */
+export function evaluateRequest(
+  allow: string[],
+  deny: string[],
+  bypass: string[],
+  clientIP: string,
+  path: string,
+): RequestDecision {
+  if (!clientIP) return { allowed: false, bypassed: false, reason: '无法解析客户端 IP' }
+  if (deny.some((c) => cidrContains(c, clientIP))) {
+    return { allowed: false, bypassed: false, reason: '命中 deny（公开路径不跳过 deny）' }
+  }
+  if (allow.length === 0) return { allowed: true, bypassed: false, reason: '未配置 allow（不限制）' }
+  if (allow.some((c) => cidrContains(c, clientIP))) {
+    return { allowed: true, bypassed: false, reason: '命中 allow' }
+  }
+  if (!isCanonicalRequestPath(path)) {
+    return { allowed: false, bypassed: false, reason: '路径非规范形式，不适用公开路径豁免' }
+  }
+  for (const pattern of bypass) {
+    const re = compileBypassRegex(pattern)
+    if (re && re.test(path)) {
+      return {
+        allowed: true,
+        bypassed: true,
+        matchedBypass: pattern,
+        reason: `命中公开路径 ${pattern}（跳过 IP allow；deny / 签名仍生效）`,
+      }
+    }
+  }
+  return { allowed: false, bypassed: false, reason: '未命中 allow，且路径不在公开列表' }
+}
+
 /** Trusted proxies configured in the global waf module (doc.waf.trusted_proxies). */
 export function trustedProxiesFromDoc(doc: Record<string, unknown>): string[] {
   return arr<string>(obj(doc.waf).trusted_proxies)
@@ -183,6 +278,7 @@ export type IPAllowlistYAMLInput = {
   enabled: boolean
   allow: string[]
   deny: string[]
+  bypassPaths: string[]
   signatures: boolean
 }
 
@@ -190,7 +286,8 @@ export type IPAllowlistYAMLInput = {
 export function buildIPAllowlistYAML(input: IPAllowlistYAMLInput): string {
   const allow = input.allow.map((s) => s.trim()).filter(Boolean)
   const deny = input.deny.map((s) => s.trim()).filter(Boolean)
-  if (!input.enabled || (allow.length === 0 && deny.length === 0)) {
+  const bypass = input.bypassPaths.map((s) => s.trim()).filter(Boolean)
+  if (!input.enabled || (allow.length === 0 && deny.length === 0 && bypass.length === 0)) {
     return `# ${input.host}\n# 未配置 IP 白名单 → 不限制来源（默认行为）`
   }
   const lines = ['rules:', `  - host: '${input.host}'`, '    waf:', '      enabled: true']
@@ -204,6 +301,10 @@ export function buildIPAllowlistYAML(input: IPAllowlistYAMLInput): string {
   if (deny.length > 0) {
     lines.push('      deny:')
     deny.forEach((v) => lines.push(`        - '${v}'`))
+  }
+  if (bypass.length > 0) {
+    lines.push('      allow_bypass_paths:   # Go regexp（自动加 ^）；命中后跳过 IP allow')
+    bypass.forEach((v) => lines.push(`        - '${v}'`))
   }
   lines.push('      block_status_code: 403')
   return lines.join('\n')

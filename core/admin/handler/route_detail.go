@@ -222,13 +222,15 @@ func buildRouteDetail(ri, pi int, r *rule.Rule, path string, b rule.Backend, hea
 		"patched":  len(r.WAFPatch) > 0,
 	}
 	ipAllowlist := zoox.H{
-		"enabled":      false,
-		"allow":        []string{},
-		"deny":         []string{},
-		"allow_count":  0,
-		"deny_count":   0,
-		"block_status": 403,
-		"signatures":   true,
+		"enabled":            false,
+		"allow":              []string{},
+		"deny":               []string{},
+		"allow_bypass_paths": []string{},
+		"allow_count":        0,
+		"deny_count":         0,
+		"bypass_count":       0,
+		"block_status":       403,
+		"signatures":         true,
 	}
 	if wafErr == nil {
 		wafDetail["enabled"] = mergedWAF.Enabled
@@ -246,6 +248,10 @@ func buildRouteDetail(ri, pi int, r *rule.Rule, path string, b rule.Backend, hea
 		}
 		ipAllowlist["allow_count"] = len(mergedWAF.Allow)
 		ipAllowlist["deny_count"] = len(mergedWAF.Deny)
+		if mergedWAF.AllowBypassPaths != nil {
+			ipAllowlist["allow_bypass_paths"] = mergedWAF.AllowBypassPaths
+		}
+		ipAllowlist["bypass_count"] = len(mergedWAF.AllowBypassPaths)
 		ipAllowlist["block_status"] = blockStatus
 		ipAllowlist["signatures"] = !mergedWAF.DisableBuiltin
 		ipAllowlist["client_ip_mode"] = "remote"

@@ -892,8 +892,10 @@ export type RouteDetail = {
     enabled: boolean
     allow: string[]
     deny: string[]
+    allow_bypass_paths?: string[]
     allow_count: number
     deny_count: number
+    bypass_count?: number
     block_status: number
     signatures: boolean
     client_ip_mode?: 'remote' | 'trusted_proxies' | 'trust_proxy' | string

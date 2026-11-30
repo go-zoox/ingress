@@ -48,6 +48,7 @@ type Profile struct {
 	denyNet        []*net.IPNet
 	allowNet       []*net.IPNet
 	trustedNets    []*net.IPNet
+	bypassAllow    []*regexp.Regexp
 	allowHosts     []hostMatcher
 	signatureRules []*sigRule
 }
@@ -124,6 +125,16 @@ func compileProfile(ruleIndex int, mergedIn rule.WAF) (*Profile, error) {
 		return nil, err
 	}
 	p.trustedNets = trustedNets
+
+	bypassLoc := "waf.allow_bypass_paths"
+	if ruleIndex >= 0 {
+		bypassLoc = fmt.Sprintf("rules[%d].waf.allow_bypass_paths", ruleIndex)
+	}
+	bypassAllow, err := compileAllowBypassPaths(merged.AllowBypassPaths, bypassLoc)
+	if err != nil {
+		return nil, err
+	}
+	p.bypassAllow = bypassAllow
 
 	for _, raw := range merged.AllowHosts {
 		raw = strings.TrimSpace(raw)
@@ -288,6 +299,25 @@ func compileTrustedProxyNets(raw []string, loc string) ([]*net.IPNet, error) {
 	return out, nil
 }
 
+// compileAllowBypassPaths compiles allow_bypass_paths patterns. A leading ^ is
+// prepended so patterns anchor at the start of the request path, matching the
+// route paths[] semantics.
+func compileAllowBypassPaths(raw []string, loc string) ([]*regexp.Regexp, error) {
+	var out []*regexp.Regexp
+	for i, entry := range raw {
+		pattern := strings.TrimSpace(entry)
+		if pattern == "" {
+			return nil, fmt.Errorf("%s[%d]: empty pattern", loc, i)
+		}
+		re, err := regexp.Compile("^" + pattern)
+		if err != nil {
+			return nil, fmt.Errorf("%s[%d]: invalid regexp %q: %w", loc, i, pattern, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
+}
+
 // CompileIngress builds a Profile per ingress rule plus a global-merge-only fallback Profile.
 func CompileIngress(global rule.WAF, rules []rule.Rule) ([]*Profile, *Profile, error) {
 	// Validate trusted proxies even when WAF is currently disabled: a malformed
@@ -295,10 +325,18 @@ func CompileIngress(global rule.WAF, rules []rule.Rule) ([]*Profile, *Profile, e
 	if _, err := compileTrustedProxyNets(global.TrustedProxies, "waf.trusted_proxies"); err != nil {
 		return nil, nil, err
 	}
+	if _, err := compileAllowBypassPaths(global.AllowBypassPaths, "waf.allow_bypass_paths"); err != nil {
+		return nil, nil, err
+	}
 	perRule := make([]*Profile, len(rules))
 	for i := range rules {
 		merged, err := MergePatch(global, rules[i].WAFPatch, i)
 		if err != nil {
+			return nil, nil, err
+		}
+		// Validate bypass patterns even when this rule's WAF is disabled, so a
+		// malformed pattern fails at startup instead of when WAF is turned on.
+		if _, err := compileAllowBypassPaths(merged.AllowBypassPaths, fmt.Sprintf("rules[%d].waf.allow_bypass_paths", i)); err != nil {
 			return nil, nil, err
 		}
 		p, err := compileProfile(i, merged)
@@ -309,6 +347,9 @@ func CompileIngress(global rule.WAF, rules []rule.Rule) ([]*Profile, *Profile, e
 	}
 	fbMerge, err := MergePatch(global, nil, -1)
 	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := compileAllowBypassPaths(fbMerge.AllowBypassPaths, "waf.allow_bypass_paths"); err != nil {
 		return nil, nil, err
 	}
 	fb, err := compileProfile(-1, fbMerge)

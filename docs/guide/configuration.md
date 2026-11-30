@@ -76,7 +76,7 @@ rules:
 | `healthcheck` | object | Health check configuration | - |
 | `fallback` | object | Fallback backend | - |
 | `rules` | array | Routing rules | `[]` |
-| `waf` | object | Optional WAF baseline; route patches use **`rules[].waf`** YAML maps, including the per-route IP allowlist (`allow` / `deny`) ([WAF guide](waf.md)) | _(inactive when omitted or `enabled: false`)_ |
+| `waf` | object | Optional WAF baseline; route patches use **`rules[].waf`** YAML maps, including the per-route IP allowlist (`allow` / `deny`, plus public `allow_bypass_paths`) ([WAF guide](waf.md)) | _(inactive when omitted or `enabled: false`)_ |
 | `rate_limit` | object | Optional global request throttling; per-route overrides use **`rules[].rate_limit`** | off when omitted |
 | `proxy` | object | Reverse-proxy forwarding behavior (`trust_proxy` for X-Forwarded-* chain headers only) | default off |
 | `security` | object | Profile-based security response headers (HSTS, frame, CSP, CORS); per-route **`rules[].security`** | off when omitted |
@@ -196,6 +196,7 @@ Optional **overlay scenes** merged at load/reload when `scenarios.active` is not
 | `disable_builtin` | bool | Omit embedded starters when `true` (see [built-in rules](waf.md#built-in-starter-rules)). |
 | `deny` | string array | IPs / CIDRs (deny first). |
 | `allow` | string array | Non-empty ⇒ only listed nets survive IP phase. |
+| `allow_bypass_paths` | string array | Paths that skip only the `allow` gate (Go regexp, `^` prepended automatically; `/healthz$` exact, `/public/` prefix). Canonical paths only; `deny` / signatures / rate limits / bans still apply. Requires a non-empty `allow`. |
 | `allow_hosts` | string array | Host allowlist — matching Host skips all WAF (exact, `*` wildcard, or Go regex; same auto-inference as route `host`). |
 | `rules` | array | Custom signatures (`id`, `pattern`, `type`, `targets`, optional `allow_hosts`, `log_only`, `action`). Same `id` overlays builtins or replaces inherited rule fields. |
 

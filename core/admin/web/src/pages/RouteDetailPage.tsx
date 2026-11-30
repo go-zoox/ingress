@@ -339,6 +339,9 @@ export function RouteDetailPage() {
                           {detail.ip_allowlist.deny_count > 0
                             ? ` · deny ${detail.ip_allowlist.deny_count} 条`
                             : ''}
+                          {(detail.ip_allowlist.bypass_count ?? 0) > 0
+                            ? ` · 公开路径 ${detail.ip_allowlist.bypass_count} 条`
+                            : ''}
                           {' · '}
                           客户端 IP：
                           {detail.ip_allowlist.client_ip_mode === 'trusted_proxies'

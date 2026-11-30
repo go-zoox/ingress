@@ -75,7 +75,7 @@ rules:
 | `healthcheck` | object | 健康检查配置 | - |
 | `fallback` | object | 回退后端 | - |
 | `rules` | array | 路由规则 | `[]` |
-| `waf` | object | WAF 基线；路由级补丁为 **`rules[].waf`** 映射（含域名级 IP 白名单 `allow` / `deny`，参见 [WAF](waf.md)） | 省略或 `enabled: false` 时不启用 |
+| `waf` | object | WAF 基线；路由级补丁为 **`rules[].waf`** 映射（含域名级 IP 白名单 `allow` / `deny` 与公开路径 `allow_bypass_paths`，参见 [WAF](waf.md)） | 省略或 `enabled: false` 时不启用 |
 | `proxy` | object | 反向代理转发行为（仅控制 X-Forwarded-* 链路头 `trust_proxy`） | 默认关闭 |
 | `security` | object | 安全响应头预设（HSTS / frame / CSP / CORS）；路由级 **`rules[].security`** | 省略或 `profile: off` 时不启用 |
 | `maintenance` | object | 全局维护域名列表与默认 503 设置（参见 [维护模式](maintenance.md)） | 省略时不启用 |
@@ -158,6 +158,7 @@ rules:
 | `disable_builtin` | bool | `true` 时关闭内置 starter 规则（清单见 [WAF](waf.md)） |
 | `deny` | string 数组 | 拒绝的 IP/CIDR（先匹配） |
 | `allow` | string 数组 | 非空时仅允许表中网段通过 IP 阶段 |
+| `allow_bypass_paths` | string 数组 | 命中后只跳过 `allow` 判定的公开路径（Go regexp，自动加 `^`；`/healthz$` 精确，`/public/` 前缀）。仅规范路径生效；`deny`、签名、限流、封禁仍生效；要求合并后 `allow` 非空 |
 | `allow_hosts` | string 数组 | 域名白名单：匹配的 Host 跳过全部 WAF（精确、`*` 通配或 Go 正则，推断规则同路由 host） |
 | `rules` | array | 自定义特征（`id`、`pattern`、`type`、`targets`、可选 `allow_hosts`、`log_only`、`action`）；同 `id` 可覆盖内置或路由级继承字段 |
 

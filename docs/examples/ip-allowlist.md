@@ -18,6 +18,12 @@ Sources live under [`examples/ip-allowlist/`](https://github.com/go-zoox/ingress
 
 <<< @/../examples/ip-allowlist/single-ip.yaml
 
+## Public paths inside a protected host (`allow_bypass_paths`)
+
+Non-allowlisted clients may reach health checks, callbacks and public assets while every other path still requires an allow entry. `deny`, WAF signatures, rate limits and bans keep applying.
+
+<<< @/../examples/ip-allowlist/allow-bypass-paths.yaml
+
 ## Validate
 
 ```bash

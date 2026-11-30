@@ -3,7 +3,7 @@
 Ingress 在 **路由匹配完成之后**、**重定向 / 静态处理 / 回源代理之前**，对请求执行第一代 WAF：
 
 - **IP**：`deny` 先于 `allow`；若配置了非空 `allow`，则仅列表内网段可通过 IP 阶段。
-- **域名级 IP 白名单**：`rules[].waf.allow` 按域名限制来源 IP，复用 WAF IP 阶段（见下文「域名级 IP 白名单」）。
+- **域名级 IP 白名单**：`rules[].waf.allow` 按域名限制来源 IP，可用 `allow_bypass_paths` 开放指定公开路径，复用 WAF IP 阶段（见下文「域名级 IP 白名单」）。
 - **运行时封禁名单**：在管理后台直接封禁 IP / CIDR / User-Agent，无需改 `ingress.yaml`（见下文「运行时封禁名单」）。
 - **域名白名单**：`allow_hosts` 中的 Host 跳过全部 WAF 阶段（IP 与特征均不检查）。
 - **单条规则域名白名单**：`rules[].allow_hosts` 中的 Host 仅跳过**该条规则**，其余规则照常评估。
@@ -34,6 +34,12 @@ rules:
         - 10.0.0.0/8
         - 192.168.0.0/16
         - 203.0.113.7/32
+      # 未命中 allow 的客户端仍可访问这些路径（健康检查、回调、公开静态资源）；
+      # deny、攻击签名等仍照常生效。
+      allow_bypass_paths:
+        - /healthz$
+        - /ready$
+        - /public/
       # deny:                  # 可选，优先于 allow
       #   - 203.0.113.66/32
 ```
@@ -46,7 +52,18 @@ rules:
 | `allow` 非空 | 仅命中 `allow` 的来源放行，其余返回 **403** |
 | `deny` 非空 | 命中即拒绝（即使也在 `allow` 中） |
 | `allow` 空 + `deny` 非空 | 纯黑名单（高级用法） |
+| `allow_bypass_paths` 非空 | 命中路径**只跳过** `allow` 判定（公开端点）；`deny`、攻击签名、限流、maintenance 与运行期封禁仍生效 |
+| 配了 `allow_bypass_paths` 但 `allow` 为空，或该路由 WAF 未启用 | `ingress validate` 直接报错，避免“公开路径配置了却不生效” |
 | 配了 `allow`/`deny` 但该路由 WAF 未启用 | `ingress validate` 直接报错，避免安全配置静默失效 |
+
+公开路径（`allow_bypass_paths`）：
+
+- 每个条目是 **Go regexp**，匹配规范化后的请求路径（`ctx.Path`，不含 query）。编译时自动在开头加 `^`；精确匹配写 `/healthz$`，前缀匹配写 `/public/`；`/public/*` **不是**通配符。
+- 支持**全局基线**（`waf.allow_bypass_paths`）+ **路由覆盖**（`rules[].waf.allow_bypass_paths`），与 `allow` / `deny` 一致。
+- 豁免对象是**合并后的 allow**：路由可以在继承全局 `waf.allow` 的同时追加自己的公开路径。
+- 只对**规范路径**生效：包含 `//`、`.`/`..` 段、反斜杠、NUL 或编码分隔符（`%2e`、`%2f`、`%5c`）的路径**一律不豁免**，防止借路径变形绕过受保护路径。
+- 空条目、非法正则、或“有公开路径但合并后 `allow` 为空”都会被 `ingress validate` 拒绝。
+- 公开路径上 `deny` 仍然优先；WAF 签名、路由级 `rate_limit`、maintenance、运行期封禁均不受影响。
 
 客户端 IP 判定（安全关键）：
 
@@ -57,15 +74,15 @@ rules:
 拦截与可观测性：
 
 - 拦截返回 **403**，复用 [`error_pages`](./configuration.md) 的 403 页面。
-- 访问日志：`waf_block=1`。
+- 访问日志：`waf_block=1`；公开路径放行未命中 allow 的客户端时，额外标记 `ip_allow_bypass=1`。
 - WAF 日志：`[waf block] phase=ip allow`（或 `phase=ip deny`），带判定后的 `client_ip`。
 - WAF 事件：`rule=ip allow` / `rule=ip deny`（Admin 控制台可筛选）。
 
 Admin 控制台：
 
-- **路由编辑 → IP 白名单**：允许/拒绝列表、继承全局受信代理、403 响应说明，以及**拦截试算**（输入 `RemoteAddr` + `X-Forwarded-For`，给出放行/拒绝与依据）。
+- **路由编辑 → IP 白名单**：允许/拒绝列表、公开路径（`allow_bypass_paths`）、继承全局受信代理、403 响应说明，以及**拦截试算**（输入 `RemoteAddr` + `X-Forwarded-For` + 请求路径，给出放行/拒绝/公开路径豁免与依据）。
 - **WAF 模块**：`trusted_proxies` 编辑与「右起第一个非受信地址」算法说明。
-- 路由列表与详情展示白名单状态（`allow n` / `未限制`）。
+- 路由列表与详情展示白名单状态（`allow n`、`公开 n`）。
 
 可运行样例：`examples/ip-allowlist/`。
 

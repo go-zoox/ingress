@@ -16,6 +16,7 @@ function ipForm(overrides: Partial<IPAllowlistFormSlice> = {}): IPAllowlistFormS
     waf_ip_enabled: true,
     waf_ip_allow: ['10.0.0.0/8'],
     waf_ip_deny: [],
+    waf_ip_bypass_paths: [],
     waf_ip_signatures: false,
     ...overrides,
   }
@@ -51,6 +52,13 @@ describe('ipAllowlistFromDoc', () => {
   it('is disabled when allow/deny are empty', () => {
     expect(ipAllowlistFromDoc({ enabled: true }).waf_ip_enabled).toBe(false)
   })
+
+  it('parses public paths', () => {
+    expect(
+      ipAllowlistFromDoc({ allow: ['10.0.0.0/8'], allow_bypass_paths: ['/healthz$'] })
+        .waf_ip_bypass_paths,
+    ).toEqual(['/healthz$'])
+  })
 })
 
 describe('ruleToForm', () => {
@@ -73,6 +81,22 @@ describe('formToRule', () => {
       deny: ['203.0.113.66/32'],
       block_status_code: 403,
     })
+  })
+
+  it('writes public paths and drops them when the feature is turned off', () => {
+    const form: RuleForm = {
+      ...emptyRuleForm(),
+      host: 'admin.example.com',
+      ...ipForm({ waf_ip_bypass_paths: ['/healthz$', '/public/'] }),
+    }
+    const rule = formToRule(form)
+    expect((rule.waf as Record<string, unknown>).allow_bypass_paths).toEqual(['/healthz$', '/public/'])
+
+    form.waf_ip_enabled = false
+    form.waf_ip_allow = []
+    form.waf_ip_deny = []
+    const off = formToRule(form, rule)
+    expect(off.waf).toBeUndefined()
   })
 
   it('omits disable_builtin when attack signatures are enabled', () => {
@@ -154,6 +178,22 @@ describe('ruleSaveDisabled', () => {
     const form: RuleForm = { ...emptyRuleForm(), ...ipForm() }
     expect(ruleSaveDisabled(form)).toBe(false)
   })
+
+  it('blocks public paths without an allow list', () => {
+    const form: RuleForm = {
+      ...emptyRuleForm(),
+      ...ipForm({ waf_ip_allow: [], waf_ip_bypass_paths: ['/healthz$'] }),
+    }
+    expect(ruleSaveDisabled(form)).toBe(true)
+  })
+
+  it('blocks invalid public-path patterns', () => {
+    const form: RuleForm = {
+      ...emptyRuleForm(),
+      ...ipForm({ waf_ip_bypass_paths: ['healthz'] }),
+    }
+    expect(ruleSaveDisabled(form)).toBe(true)
+  })
 })
 
 describe('ruleIPAllowlistLabel', () => {
@@ -162,6 +202,12 @@ describe('ruleIPAllowlistLabel', () => {
     expect(
       ruleIPAllowlistLabel({ waf: { allow: ['10.0.0.0/8'], deny: ['203.0.113.66/32'] } }),
     ).toBe('allow 1 · deny 1')
+  })
+
+  it('includes the public path count', () => {
+    expect(
+      ruleIPAllowlistLabel({ waf: { allow: ['10.0.0.0/8'], allow_bypass_paths: ['/healthz$'] } }),
+    ).toBe('allow 1 · 公开 1')
   })
 
   it('returns null when unrestricted', () => {

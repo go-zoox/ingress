@@ -165,6 +165,13 @@ func MergePatch(base rule.WAF, patch map[string]any, ruleIdx int) (rule.WAF, err
 		}
 		out.TrustedProxies = sl
 	}
+	if v, ok := patch["allow_bypass_paths"]; ok {
+		sl, err := strSlice(v, qual(rLoc, "allow_bypass_paths"))
+		if err != nil {
+			return out, err
+		}
+		out.AllowBypassPaths = sl
+	}
 	if v, ok := patch["allow_hosts"]; ok {
 		sl, err := strSlice(v, qual(rLoc, "allow_hosts"))
 		if err != nil {

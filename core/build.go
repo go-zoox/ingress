@@ -174,32 +174,38 @@ func (c *core) build() error {
 		if ruleIdx >= 0 && ruleIdx < len(c.wafByRuleIdx) {
 			wafProf = c.wafByRuleIdx[ruleIdx]
 		}
-		if c.isWAFProfileActive(wafProf) && waf.CheckRequest(wafProf, ctx.Request, hostname, path, method, func(action, rule, clientIP string) {
-			if c.wafCallback != nil {
-				ua := ""
-				if ctx.Request != nil {
-					ua = ctx.Request.UserAgent()
+		ipAllowBypass := false
+		if c.isWAFProfileActive(wafProf) {
+			wafRes := waf.CheckRequestWithMeta(wafProf, ctx.Request, hostname, path, method, func(action, rule, clientIP string) {
+				if c.wafCallback != nil {
+					ua := ""
+					if ctx.Request != nil {
+						ua = ctx.Request.UserAgent()
+					}
+					c.wafCallback.OnWAFEvent(action, rule, hostname, path, clientIP, ua)
 				}
-				c.wafCallback.OnWAFEvent(action, rule, hostname, path, clientIP, ua)
-			}
-		}) {
-			if shouldUseWAFErrorPage(wafProf.BlockStatus, wafProf.BlockContentType, wafProf.BlockBody) {
-				c.writeErrorPage(ctx, http.StatusForbidden, secProf, pageDetail)
-			} else {
-				ctx.SetHeader("Content-Type", wafProf.BlockContentType)
-				applySecurityHeaders(ctx, secProf)
-				ctx.String(wafProf.BlockStatus, wafProf.BlockBody)
-			}
-			target := "-"
-			if serviceIns != nil {
-				target = serviceIns.Target()
-			}
-			c.logAccess(ctx, hostname, target, method, path, ctx.Request.Proto, wafProf.BlockStatus, time.Since(reqStart), accessLogMeta{
-				WAFBlock:               true,
-				UpstreamStatus:         wafProf.BlockStatus,
-				UpstreamResponseLength: -1,
 			})
-			return false, true, nil
+			ipAllowBypass = wafRes.IPAllowBypass
+			if wafRes.Blocked {
+				if shouldUseWAFErrorPage(wafProf.BlockStatus, wafProf.BlockContentType, wafProf.BlockBody) {
+					c.writeErrorPage(ctx, http.StatusForbidden, secProf, pageDetail)
+				} else {
+					ctx.SetHeader("Content-Type", wafProf.BlockContentType)
+					applySecurityHeaders(ctx, secProf)
+					ctx.String(wafProf.BlockStatus, wafProf.BlockBody)
+				}
+				target := "-"
+				if serviceIns != nil {
+					target = serviceIns.Target()
+				}
+				c.logAccess(ctx, hostname, target, method, path, ctx.Request.Proto, wafProf.BlockStatus, time.Since(reqStart), accessLogMeta{
+					WAFBlock:               true,
+					IPAllowBypass:          ipAllowBypass,
+					UpstreamStatus:         wafProf.BlockStatus,
+					UpstreamResponseLength: -1,
+				})
+				return false, true, nil
+			}
 		}
 
 		if block, settings, window := c.maintenanceDecision(ruleIdx, hostname, path, ctx.Request); block {
@@ -265,6 +271,7 @@ func (c *core) build() error {
 				if hit, code, ulen := tryServeHTTPCache(ctx, policyRedirect, redirectCacheKey); hit {
 					rdDur := time.Since(redirectCacheStart)
 					c.logAccess(ctx, hostname, "redirect", method, path, ctx.Request.Proto, code, rdDur, accessLogMeta{
+						IPAllowBypass:          ipAllowBypass,
 						CacheHit:               true,
 						UpstreamStatus:         code,
 						UpstreamResponseLength: ulen,
@@ -301,6 +308,7 @@ func (c *core) build() error {
 			applyRedirectBehavior(ctx, redirectURL, redirectBehavior)
 			rdCode := redirectStatusCode(redirectBehavior)
 			c.logAccess(ctx, hostname, "redirect", method, path, ctx.Request.Proto, rdCode, time.Since(redirectCacheStart), accessLogMeta{
+				IPAllowBypass:          ipAllowBypass,
 				UpstreamStatus:         rdCode,
 				UpstreamResponseLength: -1,
 			})
@@ -342,6 +350,7 @@ func (c *core) build() error {
 				if hit, code, ulen := tryServeHTTPCache(ctx, policyHandler, handlerCacheKey); hit {
 					hDur := time.Since(handlerCacheStart)
 					c.logAccess(ctx, hostname, handlerAccessTarget(handlerType), method, path, ctx.Request.Proto, code, hDur, accessLogMeta{
+						IPAllowBypass:          ipAllowBypass,
 						CacheHit:               true,
 						UpstreamStatus:         code,
 						UpstreamResponseLength: ulen,
@@ -454,6 +463,7 @@ func (c *core) build() error {
 				respLen = int64(captureBuf.Len())
 			}
 			c.logAccess(ctx, hostname, handlerAccessTarget(handlerType), method, path, ctx.Request.Proto, handlerStatusCode, handlerDuration, accessLogMeta{
+				IPAllowBypass:          ipAllowBypass,
 				UpstreamStatus:         handlerStatusCode,
 				UpstreamResponseLength: respLen,
 				UpstreamResponseTime:   handlerDuration,
@@ -579,6 +589,7 @@ func (c *core) build() error {
 				if hit, code, ulen := tryServeHTTPCache(ctx, pc, httpCacheStoreKey); hit {
 					hitDur := time.Since(proxyStart)
 					c.logAccess(ctx, hostname, serviceIns.Target(), method, path, ctx.Request.Proto, code, hitDur, accessLogMeta{
+						IPAllowBypass:          ipAllowBypass,
 						CacheHit:               true,
 						UpstreamStatus:         code,
 						UpstreamResponseLength: ulen,
@@ -675,6 +686,7 @@ func (c *core) build() error {
 
 			upstreamDuration := time.Since(proxyStart)
 			c.logAccess(ctx, hostname, serviceIns.Target(), method, path, ctx.Request.Proto, res.StatusCode, upstreamDuration, accessLogMeta{
+				IPAllowBypass:          ipAllowBypass,
 				UpstreamStatus:         res.StatusCode,
 				UpstreamResponseLength: res.ContentLength,
 				UpstreamResponseTime:   upstreamDuration,

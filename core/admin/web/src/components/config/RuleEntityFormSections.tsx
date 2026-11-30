@@ -105,7 +105,8 @@ function ruleSections(form: BackendForm & { paths?: PathForm[] }, includePaths: 
       const ipForm = form as RuleForm
       if (ipForm.waf_ip_enabled) {
         const total = ipForm.waf_ip_allow.length + ipForm.waf_ip_deny.length
-        section.badge = total > 0 ? `${total} 条` : '开'
+        const bypass = ipForm.waf_ip_bypass_paths.length
+        section.badge = total > 0 ? (bypass > 0 ? `${total} 条 · 公开 ${bypass}` : `${total} 条`) : '开'
       }
     }
     if (id === 'auth' && form.auth_type) section.badge = form.auth_type

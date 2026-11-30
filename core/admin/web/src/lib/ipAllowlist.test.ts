@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildIPAllowlistYAML,
+  bypassPathsValid,
   cidrContains,
   evaluateAllowlist,
+  evaluateRequest,
+  isCanonicalRequestPath,
+  isValidBypassPattern,
   isValidIPOrCIDR,
   parseIP,
   resolveClientIP,
@@ -115,6 +119,7 @@ describe('buildIPAllowlistYAML', () => {
       enabled: false,
       allow: [],
       deny: [],
+      bypassPaths: [],
       signatures: false,
     })
     expect(yaml).toContain('未配置 IP 白名单')
@@ -127,12 +132,74 @@ describe('buildIPAllowlistYAML', () => {
       enabled: true,
       allow: ['10.0.0.0/8'],
       deny: ['203.0.113.66/32'],
+      bypassPaths: ['/healthz$'],
       signatures: false,
     })
     expect(yaml).toContain('enabled: true')
     expect(yaml).toContain('disable_builtin: true')
     expect(yaml).toContain("- '10.0.0.0/8'")
     expect(yaml).toContain("- '203.0.113.66/32'")
+    expect(yaml).toContain('allow_bypass_paths:')
+    expect(yaml).toContain("- '/healthz$'")
     expect(yaml).toContain('block_status_code: 403')
+  })
+})
+
+describe('public paths (allow_bypass_paths)', () => {
+  it('validates patterns as anchored path regexes', () => {
+    expect(isValidBypassPattern('/healthz$')).toBe(true)
+    expect(isValidBypassPattern('/public/')).toBe(true)
+    expect(isValidBypassPattern('/public/(.*)')).toBe(true)
+    expect(isValidBypassPattern('healthz')).toBe(false)
+    expect(isValidBypassPattern('/(')).toBe(false)
+    expect(bypassPathsValid(['/healthz$', '/public/'])).toBe(true)
+    expect(bypassPathsValid(['/healthz$', 'public'])).toBe(false)
+  })
+
+  it('mirrors the backend canonical-path guard', () => {
+    expect(isCanonicalRequestPath('/healthz')).toBe(true)
+    expect(isCanonicalRequestPath('/public/logo.svg')).toBe(true)
+    expect(isCanonicalRequestPath('/')).toBe(true)
+    for (const path of ['healthz', '//x', '/public/../admin', '/public/./x', '/public/%2e%2e/admin', '/a\\b']) {
+      expect(isCanonicalRequestPath(path)).toBe(false)
+    }
+  })
+
+  it('lets outside IPs through only on public paths', () => {
+    const allow = ['10.0.0.0/8']
+    const deny: string[] = []
+    const bypass = ['/healthz$', '/public/']
+
+    expect(evaluateRequest(allow, deny, bypass, '198.51.100.23', '/healthz')).toMatchObject({
+      allowed: true,
+      bypassed: true,
+      matchedBypass: '/healthz$',
+    })
+    expect(evaluateRequest(allow, deny, bypass, '198.51.100.23', '/public/logo.svg')).toMatchObject({
+      allowed: true,
+      bypassed: true,
+    })
+    expect(evaluateRequest(allow, deny, bypass, '198.51.100.23', '/admin')).toMatchObject({
+      allowed: false,
+      bypassed: false,
+    })
+    expect(evaluateRequest(allow, deny, bypass, '198.51.100.23', '/public/../admin')).toMatchObject({
+      allowed: false,
+      bypassed: false,
+    })
+    expect(evaluateRequest(allow, deny, bypass, '198.51.100.23', '/publicity')).toMatchObject({
+      allowed: false,
+      bypassed: false,
+    })
+    expect(evaluateRequest(allow, deny, bypass, '10.1.2.3', '/admin')).toMatchObject({
+      allowed: true,
+      bypassed: false,
+    })
+  })
+
+  it('never bypasses deny', () => {
+    expect(
+      evaluateRequest(['10.0.0.0/8'], ['198.51.100.23'], ['/healthz$'], '198.51.100.23', '/healthz'),
+    ).toMatchObject({ allowed: false, bypassed: false })
   })
 })

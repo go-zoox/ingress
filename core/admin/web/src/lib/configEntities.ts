@@ -1,5 +1,5 @@
 import { arr, obj, str, num, bool } from './ingressModuleForms'
-import { ipAllowlistEntriesValid } from './ipAllowlist'
+import { bypassPathsValid, ipAllowlistEntriesValid } from './ipAllowlist'
 import {
   maintenanceHostEntriesFromYAML,
   maintenanceHostEntriesToYAML,
@@ -346,6 +346,8 @@ export type IPAllowlistFormSlice = {
   waf_ip_enabled: boolean
   waf_ip_allow: string[]
   waf_ip_deny: string[]
+  /** Public paths that skip the IP allow gate (Go regexp, anchored at path start). */
+  waf_ip_bypass_paths: string[]
   waf_ip_signatures: boolean
 }
 
@@ -354,6 +356,7 @@ export function emptyIPAllowlistForm(): IPAllowlistFormSlice {
     waf_ip_enabled: false,
     waf_ip_allow: [],
     waf_ip_deny: [],
+    waf_ip_bypass_paths: [],
     waf_ip_signatures: false,
   }
 }
@@ -362,17 +365,21 @@ export function emptyIPAllowlistForm(): IPAllowlistFormSlice {
 export function ipAllowlistFromDoc(waf: Record<string, unknown>): IPAllowlistFormSlice {
   const allow = arr<string>(waf.allow).map((s) => String(s).trim()).filter(Boolean)
   const deny = arr<string>(waf.deny).map((s) => String(s).trim()).filter(Boolean)
+  const bypassPaths = arr<string>(waf.allow_bypass_paths)
+    .map((s) => String(s).trim())
+    .filter(Boolean)
   return {
     waf_ip_enabled: allow.length > 0 || deny.length > 0,
     waf_ip_allow: allow,
     waf_ip_deny: deny,
+    waf_ip_bypass_paths: bypassPaths,
     // Explicit opt-in only: absent disable_builtin means the IP-only default
     // (the editor writes disable_builtin: true unless this is checked).
     waf_ip_signatures: waf.disable_builtin === false,
   }
 }
 
-const WAF_IP_MANAGED_KEYS = ['enabled', 'disable_builtin', 'allow', 'deny', 'block_status_code']
+const WAF_IP_MANAGED_KEYS = ['enabled', 'disable_builtin', 'allow', 'deny', 'allow_bypass_paths', 'block_status_code']
 
 /**
  * Merges the IP allowlist form into the original rules[].waf map.
@@ -390,6 +397,7 @@ export function buildIPAllowlistWaf(
   if (form.waf_ip_enabled) {
     const allow = form.waf_ip_allow.map((s) => s.trim()).filter(Boolean)
     const deny = form.waf_ip_deny.map((s) => s.trim()).filter(Boolean)
+    const bypassPaths = form.waf_ip_bypass_paths.map((s) => s.trim()).filter(Boolean)
     waf.enabled = true
     waf.block_status_code = 403
     if (form.waf_ip_signatures) delete waf.disable_builtin
@@ -398,6 +406,8 @@ export function buildIPAllowlistWaf(
     else delete waf.allow
     if (deny.length > 0) waf.deny = deny
     else delete waf.deny
+    if (bypassPaths.length > 0) waf.allow_bypass_paths = bypassPaths
+    else delete waf.allow_bypass_paths
     return waf
   }
 
@@ -407,6 +417,7 @@ export function buildIPAllowlistWaf(
   // Turning it off: drop the list keys, then clean up IP-only leftovers.
   delete waf.allow
   delete waf.deny
+  delete waf.allow_bypass_paths
   const keys = Object.keys(waf)
   const onlyManaged = keys.every((k) => WAF_IP_MANAGED_KEYS.includes(k))
   const ipOnlyShape =
@@ -422,8 +433,13 @@ export function ruleIPAllowlistLabel(rule: Record<string, unknown>): string | nu
   const waf = obj(rule.waf)
   const allow = arr<string>(waf.allow).length
   const deny = arr<string>(waf.deny).length
-  if (allow === 0 && deny === 0) return null
-  return deny > 0 ? `allow ${allow} · deny ${deny}` : `allow ${allow}`
+  const bypass = arr<string>(waf.allow_bypass_paths).length
+  if (allow === 0 && deny === 0 && bypass === 0) return null
+  const parts: string[] = []
+  if (allow > 0 || deny === 0) parts.push(`allow ${allow}`)
+  if (deny > 0) parts.push(`deny ${deny}`)
+  if (bypass > 0) parts.push(`公开 ${bypass}`)
+  return parts.join(' · ')
 }
 
 export type RuleForm = {
@@ -1710,6 +1726,17 @@ export function ruleSaveDisabled(form: RuleForm): boolean {
     form.waf_ip_enabled &&
     (!ipAllowlistEntriesValid(form.waf_ip_allow) || !ipAllowlistEntriesValid(form.waf_ip_deny))
   ) {
+    return true
+  }
+  if (
+    form.waf_ip_enabled &&
+    !bypassPathsValid(form.waf_ip_bypass_paths)
+  ) {
+    return true
+  }
+  // Public paths only skip the allow gate: without an allow list there is
+  // nothing to bypass (the backend rejects this shape as a no-op).
+  if (form.waf_ip_enabled && form.waf_ip_bypass_paths.length > 0 && form.waf_ip_allow.length === 0) {
     return true
   }
   if (form.connect_proxy_enabled) {

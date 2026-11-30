@@ -1,0 +1,51 @@
+# Route-level IP allowlist with public paths.
+#
+# `allow_bypass_paths` lets a non-allowlisted client reach selected paths
+# (health checks, callbacks, public assets) while every other path still
+# requires an allow entry. Deny, WAF signatures, rate limits and the runtime
+# ban list keep applying to public paths.
+version: v1
+port: 8080
+
+rules:
+  - host: admin.example.com
+    backend:
+      service:
+        name: admin-console
+        port: 8080
+        protocol: http
+    waf:
+      enabled: true
+      disable_builtin: true
+      allow:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+      # Go regexp, anchored at the start automatically.
+      # Use /healthz$ for an exact match; /public/ matches the prefix.
+      allow_bypass_paths:
+        - /healthz$
+        - /ready$
+        - /public/
+        - /callback$
+
+  - host: partner-api.example.com
+    backend:
+      service:
+        name: partner-api
+        port: 8080
+        protocol: http
+    waf:
+      enabled: true
+      disable_builtin: true
+      # Inherit a global allow list, then open only the payment callback.
+      allow_bypass_paths:
+        - /api/payment/callback$
+      allow:
+        - 10.0.0.0/8
+
+# WAF baseline used by the routes above that do not override `allow`.
+waf:
+  enabled: true
+  disable_builtin: true
+  allow:
+    - 10.0.0.0/8
