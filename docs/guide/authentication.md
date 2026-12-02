@@ -220,6 +220,7 @@ rules:
 |-------|---------|-------------|
 | `oauth2.scopes` | Provider-specific (see below) | OAuth scopes to request |
 | `oauth2.redirect_url` | Auto-generated from request host (`/oauth2/callback`) | Custom callback URL; its **path** becomes the callback path (see below) |
+| `oauth2.base_url` | `https://login.zcorky.com` for doreamon; required for auth0/okta | Login site base URL (only `doreamon`, `auth0`, `okta`; see below) |
 
 **Default scopes per provider:**
 
@@ -261,6 +262,41 @@ incoming request's scheme and host, e.g. `http://example.com/oauth2/callback`.
 The callback path is reserved for the OAuth2 flow: requests to it without
 `code`/`state` are rejected with **401**, so point it at a path that no backend
 needs.
+
+### Login site base URL (doreamon / auth0 / okta)
+
+`oauth2.base_url` targets a privately hosted identity provider: the authorize page,
+`/token` and `/user` calls all use it as their prefix.
+
+| Provider | Required | Default | Notes |
+|----------|----------|---------|-------|
+| `doreamon` | no | `https://login.zcorky.com` | Doreamon login site: `{base}/v2/authorize`, `{base}/token`, `{base}/user` |
+| `auth0` | **yes** | — | Tenant domain, e.g. `https://acme.auth0.com` |
+| `okta` | **yes** | — | Tenant domain, e.g. `https://acme.okta.com` |
+| any other provider | unsupported | — | setting it fails startup |
+
+```yaml
+auth:
+  type: oauth2
+  oauth2:
+    provider: doreamon
+    client_id: ...
+    client_secret: ...
+    base_url: https://login.yss.example.com
+```
+
+Validation runs at startup / config reload and rejects the config instead of
+serving a broken redirect:
+
+- absolute URL with an `http` or `https` scheme and a host;
+- no query, fragment or userinfo (`user:pass@`);
+- trailing `/` is trimmed so endpoints do not become `//v2/authorize`;
+- only `doreamon`, `auth0` and `okta` accept the field; `auth0` / `okta` fail
+  startup when it is missing.
+
+Changing the base URL only moves the login site. The callback stays ingress' own
+`redirect_uri`, so register that callback in the new site's OAuth application; in
+production also set `oauth2.redirect_url` explicitly (see the previous section).
 
 ### Connect JWT Headers
 

@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"strings"
+
+	"github.com/go-zoox/ingress/core/oauth2url"
 )
 
 // Auth configures Admin Console authentication.
@@ -23,6 +25,9 @@ type AuthOAuth struct {
 	ClientSecret string
 	RedirectURL  string
 	Scopes       []string
+	// BaseURL overrides the provider base url (doreamon login site, auth0/okta tenant
+	// domain). Empty means the provider default.
+	BaseURL string
 }
 
 // EffectiveAuthType returns none (default), basic, or oauth.
@@ -51,6 +56,9 @@ func (a *Auth) Validate() error {
 		}
 		if strings.TrimSpace(a.OAuth.ClientSecret) == "" {
 			return fmt.Errorf("admin.auth.oauth.client_secret is required when auth.type is oauth")
+		}
+		if err := oauth2url.Validate(a.OAuth.Provider, a.OAuth.BaseURL); err != nil {
+			return fmt.Errorf("admin.auth.oauth: %w", err)
 		}
 		return nil
 	default:

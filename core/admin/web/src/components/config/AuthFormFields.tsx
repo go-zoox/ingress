@@ -20,6 +20,8 @@ const OAUTH2_PROVIDERS = [
   { value: 'okta', label: 'Okta' },
 ]
 
+const OAUTH2_BASE_URL_PROVIDERS = ['doreamon', 'auth0', 'okta']
+
 export function AuthFormFields<T extends BackendForm>({
   form,
   onChange,
@@ -153,6 +155,20 @@ export function AuthFormFields<T extends BackendForm>({
             value={form.auth_oauth2_redirect_url}
             onChange={(e) => patch((n) => { n.auth_oauth2_redirect_url = e.target.value })}
           />
+          {OAUTH2_BASE_URL_PROVIDERS.includes(form.auth_oauth2_provider) && (
+            <FormField
+              label={form.auth_oauth2_provider === 'doreamon'
+                ? '登录基地址（可选，留空使用 login.zcorky.com）'
+                : '租户基地址（必填，例如 https://acme.auth0.com）'}
+              keyName={`${idPrefix}service.auth.oauth2.base_url`}
+              hint={form.auth_oauth2_provider === 'doreamon'
+                ? '私有化部署的哆啦A梦登录站，仅 doreamon 生效'
+                : 'auth0 / okta 的租户域名，登录与换取 token 都走这个地址'}
+              placeholder={form.auth_oauth2_provider === 'doreamon' ? 'https://login.zcorky.com' : 'https://acme.auth0.com'}
+              value={form.auth_oauth2_base_url}
+              onChange={(e) => patch((n) => { n.auth_oauth2_base_url = e.target.value })}
+            />
+          )}
           <FormField
             label="Scopes（可选，逗号分隔）"
             keyName={`${idPrefix}service.auth.oauth2.scopes`}

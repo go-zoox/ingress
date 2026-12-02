@@ -69,6 +69,7 @@ func buildAdminConfig(ingressApp core.Core, ingressCfg *core.Config, ingressConf
 				ClientSecret: a.Auth.OAuth.ClientSecret,
 				RedirectURL:  a.Auth.OAuth.RedirectURL,
 				Scopes:       append([]string(nil), a.Auth.OAuth.Scopes...),
+				BaseURL:      a.Auth.OAuth.BaseURL,
 			},
 		},
 		IngressConfigPath: ingressConfigFile,

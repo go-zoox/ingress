@@ -247,6 +247,8 @@ function AdminModuleForm({
   const authBasic = { ...obj(auth.basic) }
   const authOAuth = { ...obj(auth.oauth) }
   const authType = str(auth.type, 'none') || 'none'
+  const adminOAuthProvider = str(authOAuth.provider).trim().toLowerCase()
+  const adminOAuthSupportsBaseURL = ['doreamon', 'auth0', 'okta'].includes(adminOAuthProvider)
 
   const patchAdmin = (fn: (next: Record<string, unknown>) => void) => {
     const nextAdmin = { ...admin }
@@ -418,6 +420,27 @@ function AdminModuleForm({
                 })
               }
             />
+            {adminOAuthSupportsBaseURL ? (
+              <FormField
+                label={adminOAuthProvider === 'doreamon'
+                  ? 'Base URL admin.auth.oauth.base_url（可选）'
+                  : 'Base URL admin.auth.oauth.base_url（必填）'}
+                hint={adminOAuthProvider === 'doreamon'
+                  ? '私有化部署的哆啦A梦登录站，留空使用 https://login.zcorky.com'
+                  : 'auth0 / okta 的租户域名，例如 https://acme.auth0.com'}
+                placeholder={adminOAuthProvider === 'doreamon' ? 'https://login.zcorky.com' : 'https://acme.auth0.com'}
+                value={str(authOAuth.base_url)}
+                onChange={(e) =>
+                  patchAdmin((n) => {
+                    const nextAuth = { ...obj(n.auth) }
+                    const nextOAuth = { ...obj(nextAuth.oauth) }
+                    setStr(nextOAuth, 'base_url', e.target.value)
+                    nextAuth.oauth = nextOAuth
+                    n.auth = nextAuth
+                  })
+                }
+              />
+            ) : null}
             <FormField
               label="Scopes admin.auth.oauth.scopes"
               hint="逗号分隔，留空使用 provider 默认值"

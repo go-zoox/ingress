@@ -1,8 +1,8 @@
 package service
 
 type Service struct {
-	Name     string `config:"name"`
-	Port     int64  `config:"port"`
+	Name string `config:"name"`
+	Port int64  `config:"port"`
 	// Protocol is http or https; omit for http (config default=http).
 	Protocol string `config:"protocol,default=http"`
 	// Mode is internal (default) or external (upstream Host defaults to service.name). Preferred
@@ -76,7 +76,7 @@ type Auth struct {
 	Bearer BearerAuth `config:"bearer"`
 
 	// type: jwt
-	Secret string `config:"secret"`
+	Secret string  `config:"secret"`
 	JWT    JWTAuth `config:"jwt"`
 
 	// type: oauth2
@@ -122,7 +122,11 @@ type OIDCAuth struct {
 }
 
 type OAuth2Auth struct {
-	Provider     string        `config:"provider"`
+	Provider string `config:"provider"`
+	// BaseURL overrides the provider base url (doreamon login site, auth0/okta tenant
+	// domain). Empty means the provider default; doreamon falls back to
+	// https://login.zcorky.com, auth0/okta require it.
+	BaseURL      string        `config:"base_url"`
 	ClientID     string        `config:"client_id"`
 	ClientSecret string        `config:"client_secret"`
 	RedirectURL  string        `config:"redirect_url"`
@@ -131,7 +135,7 @@ type OAuth2Auth struct {
 }
 
 type OAuth2Connect struct {
-	Enabled bool            `config:"enabled"`
+	Enabled bool             `config:"enabled"`
 	JWT     OAuth2ConnectJWT `config:"jwt"`
 }
 

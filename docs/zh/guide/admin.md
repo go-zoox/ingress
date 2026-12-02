@@ -55,7 +55,7 @@ Server started at http://127.0.0.1:8080
 | `admin.auth.type` | string | 控制台登录模式：`none`（默认）、`basic`、`oauth` | `none` |
 | `admin.auth.basic.username` | string | 引导超级管理员 RBAC 用户名（每次启动同步） | 配置密码时默认 `admin` |
 | `admin.auth.basic.password` | string | 引导用户密码（写入 RBAC；仅首次创建时使用） | 配置用户名时默认 `admin` |
-| `admin.auth.oauth.*` | object | 第三方 OAuth（`provider`、`client_id`、`client_secret` 等） | — |
+| `admin.auth.oauth.*` | object | 第三方 OAuth（`provider`、`client_id`、`client_secret`、`base_url`、`redirect_url`、`scopes`） | — |
 | `admin.access_log_path` | string | 日志页读取的 access 日志路径（覆盖） | 来自 `logging` 文件 transport |
 | `admin.error_log_path` | string | 日志页读取的 error 日志路径（覆盖） | 来自 `logging` 文件 transport |
 

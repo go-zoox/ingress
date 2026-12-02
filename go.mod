@@ -18,7 +18,7 @@ require (
 	github.com/go-zoox/jwt v1.5.0
 	github.com/go-zoox/kv v1.5.9
 	github.com/go-zoox/logger v1.6.4
-	github.com/go-zoox/oauth2 v1.9.0
+	github.com/go-zoox/oauth2 v1.10.0
 	github.com/go-zoox/proxy v1.7.1
 	github.com/go-zoox/ratelimit v1.2.1
 	github.com/go-zoox/websocket v1.3.5

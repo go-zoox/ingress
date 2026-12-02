@@ -35,6 +35,10 @@ rules:
             provider: doreamon
             client_id: "c20620595ece17010d6d313fbc751dbf"
             client_secret: "dfc7ce701fc58d9d65b7245b83bef87c9a897a43"
+            # Optional: base_url — login site to use (defaults to https://login.zcorky.com).
+            # Point it at a private Doreamon deployment; the authorize / token /
+            # userinfo calls all follow it. Must be an absolute http(s) URL.
+            # base_url: "https://login.yss.example.com"
             # scopes is optional — defaults to "openid email profile"
             # scopes:
             #   - "openid"

@@ -10,6 +10,7 @@ import (
 
 	admincfg "github.com/go-zoox/ingress/core/admin/config"
 	"github.com/go-zoox/ingress/core/admin/service/rbac"
+	"github.com/go-zoox/ingress/core/oauth2url"
 	gozooxoauth2 "github.com/go-zoox/oauth2"
 	"github.com/go-zoox/oauth2/create"
 	"github.com/go-zoox/zoox"
@@ -337,6 +338,7 @@ func (s *Service) newOAuthClient(ctx *zoox.Context) (gozooxoauth2.Client, error)
 		ClientSecret: cfg.ClientSecret,
 		RedirectURI:  redirectURL,
 		Scope:        strings.Join(scopes, " "),
+		BaseURL:      oauth2url.Effective(cfg.Provider, cfg.BaseURL),
 	}
 	return create.Create(cfg.Provider, oauth2Cfg)
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-zoox/ingress/core/oauth2url"
 	"github.com/go-zoox/ingress/core/ratelimit"
 	"github.com/go-zoox/ingress/core/rule"
 	"github.com/go-zoox/ingress/core/service"
@@ -78,6 +79,9 @@ func validateServiceAuth(auth service.Auth, loc string) error {
 		}
 		if strings.TrimSpace(auth.OAuth2.ClientSecret) == "" {
 			return fmt.Errorf("%s: auth.oauth2.client_secret is required", loc)
+		}
+		if err := oauth2url.Validate(auth.OAuth2.Provider, auth.OAuth2.BaseURL); err != nil {
+			return fmt.Errorf("%s: auth.oauth2: %w", loc, err)
 		}
 	case "oidc":
 		hasProvider := strings.TrimSpace(auth.OIDC.Provider) != ""

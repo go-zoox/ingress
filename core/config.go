@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/go-zoox/ingress/core/jobs"
+	"github.com/go-zoox/ingress/core/oauth2url"
 	"github.com/go-zoox/ingress/core/rule"
 )
 
@@ -67,23 +68,23 @@ type Proxy struct {
 
 // Admin configures the embedded operations console (HTTP API + optional UI).
 type Admin struct {
-	Enabled       bool          `config:"enabled"`
-	Port          int64         `config:"port,default=9080"`
-	Database      AdminDatabase `config:"database"`
-	Web           AdminWeb      `config:"web"`
-	Auth          AdminAuth     `config:"auth"`
-	AccessLogPath string        `config:"access_log_path"`
-	ErrorLogPath  string        `config:"error_log_path"`
-	GeoIP         AdminGeoIP    `config:"geoip"`
+	Enabled       bool           `config:"enabled"`
+	Port          int64          `config:"port,default=9080"`
+	Database      AdminDatabase  `config:"database"`
+	Web           AdminWeb       `config:"web"`
+	Auth          AdminAuth      `config:"auth"`
+	AccessLogPath string         `config:"access_log_path"`
+	ErrorLogPath  string         `config:"error_log_path"`
+	GeoIP         AdminGeoIP     `config:"geoip"`
 	Jobs          jobs.AdminJobs `config:"jobs"`
 }
 
 // AdminAuth configures Admin Console authentication (none | basic | oauth).
 type AdminAuth struct {
 	// Type is none (default), basic, or oauth.
-	Type  string          `config:"type,default=none"`
-	Basic AdminAuthBasic  `config:"basic"`
-	OAuth AdminAuthOAuth  `config:"oauth"`
+	Type  string         `config:"type,default=none"`
+	Basic AdminAuthBasic `config:"basic"`
+	OAuth AdminAuthOAuth `config:"oauth"`
 }
 
 // AdminAuthBasic configures local username/password login backed by RBAC users.
@@ -100,6 +101,10 @@ type AdminAuthOAuth struct {
 	ClientSecret string   `config:"client_secret"`
 	RedirectURL  string   `config:"redirect_url"`
 	Scopes       []string `config:"scopes"`
+	// BaseURL overrides the provider base url (doreamon login site, auth0/okta tenant
+	// domain). Empty means the provider default; doreamon falls back to
+	// https://login.zcorky.com, auth0/okta require it.
+	BaseURL string `config:"base_url"`
 }
 
 // EffectiveAdminAuthType returns none (default), basic, or oauth.
@@ -126,6 +131,9 @@ func (a AdminAuth) Validate() error {
 		}
 		if strings.TrimSpace(a.OAuth.ClientSecret) == "" {
 			return fmt.Errorf("admin.auth.oauth.client_secret is required when admin.auth.type is oauth")
+		}
+		if err := oauth2url.Validate(a.OAuth.Provider, a.OAuth.BaseURL); err != nil {
+			return fmt.Errorf("admin.auth.oauth: %w", err)
 		}
 		return nil
 	default:

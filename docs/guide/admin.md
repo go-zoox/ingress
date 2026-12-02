@@ -55,7 +55,7 @@ Full demo bundle: [`examples/admin-console/`](https://github.com/go-zoox/ingress
 | `admin.auth.type` | string | Console login mode: `none` (default), `basic`, or `oauth` | `none` |
 | `admin.auth.basic.username` | string | Bootstrap super-admin RBAC username (synced on every startup) | `admin` when password set; else internal default |
 | `admin.auth.basic.password` | string | Password for the bootstrap user (RBAC bcrypt hash; only applied on first create) | `admin` when username set; else internal default |
-| `admin.auth.oauth.*` | object | Third-party OAuth (`provider`, `client_id`, `client_secret`, optional `redirect_url`, `scopes`) | — |
+| `admin.auth.oauth.*` | object | Third-party OAuth (`provider`, `client_id`, `client_secret`, optional `base_url`, `redirect_url`, `scopes`) | — |
 | `admin.access_log_path` | string | Override access log path for the log viewer | from `logging` file transport |
 | `admin.error_log_path` | string | Override error log path for the log viewer | from `logging` file transport |
 

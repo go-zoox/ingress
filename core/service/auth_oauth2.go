@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-zoox/ingress/core/oauth2url"
 	"github.com/go-zoox/jwt"
 	gozooxoauth2 "github.com/go-zoox/oauth2"
 	"github.com/go-zoox/oauth2/create"
@@ -609,6 +610,7 @@ func (s *Service) newOAuth2Client(ctx *zoox.Context, cfg *OAuth2Auth) (gozooxoau
 		ClientSecret: cfg.ClientSecret,
 		RedirectURI:  redirectURL,
 		Scope:        scope,
+		BaseURL:      oauth2url.Effective(cfg.Provider, cfg.BaseURL),
 	}
 
 	return create.Create(cfg.Provider, oauth2Cfg)

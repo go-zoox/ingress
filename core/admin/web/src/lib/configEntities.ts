@@ -159,6 +159,7 @@ export type BackendForm = {
   auth_oauth2_client_id: string
   auth_oauth2_client_secret: string
   auth_oauth2_redirect_url: string
+  auth_oauth2_base_url: string
   auth_oauth2_scopes: string
   auth_oauth2_connect_enabled: boolean
   auth_oauth2_connect_jwt_secret: string
@@ -632,7 +633,7 @@ function buildRateLimit(form: RateLimitFormSlice): Record<string, unknown> | und
 function authToForm(service: Record<string, unknown>): Pick<BackendForm,
   'auth_enabled' | 'auth_type' | 'auth_basic_users' | 'auth_bearer_tokens' |
   'auth_oauth2_provider' | 'auth_oauth2_client_id' | 'auth_oauth2_client_secret' |
-  'auth_oauth2_redirect_url' | 'auth_oauth2_scopes' |
+  'auth_oauth2_redirect_url' | 'auth_oauth2_base_url' | 'auth_oauth2_scopes' |
   'auth_oauth2_connect_enabled' | 'auth_oauth2_connect_jwt_secret' |
   'auth_oauth2_connect_jwt_algorithm' | 'auth_oauth2_connect_jwt_expires_in' |
   'auth_jwt_secret' | 'auth_jwt_public_key' | 'auth_jwt_algorithm' |
@@ -676,6 +677,7 @@ function authToForm(service: Record<string, unknown>): Pick<BackendForm,
     auth_oauth2_client_id: str(oauth2.client_id),
     auth_oauth2_client_secret: str(oauth2.client_secret),
     auth_oauth2_redirect_url: str(oauth2.redirect_url),
+    auth_oauth2_base_url: str(oauth2.base_url),
     auth_oauth2_scopes: arr<string>(oauth2.scopes).join(', '),
     auth_oauth2_connect_enabled: bool(connect.enabled),
     auth_oauth2_connect_jwt_secret: str(jwtConnect.secret),
@@ -858,6 +860,7 @@ export function emptyBackendForm(): BackendForm {
     auth_oauth2_client_id: '',
     auth_oauth2_client_secret: '',
     auth_oauth2_redirect_url: '',
+    auth_oauth2_base_url: '',
     auth_oauth2_scopes: '',
     auth_oauth2_connect_enabled: false,
     auth_oauth2_connect_jwt_secret: '',
@@ -1120,6 +1123,9 @@ function buildAuth(form: BackendForm): Record<string, unknown> | undefined {
     }
     if (form.auth_oauth2_redirect_url.trim()) {
       oauth2.redirect_url = form.auth_oauth2_redirect_url.trim()
+    }
+    if (form.auth_oauth2_base_url.trim()) {
+      oauth2.base_url = form.auth_oauth2_base_url.trim()
     }
     const scopes = form.auth_oauth2_scopes.split(',').map(s => s.trim()).filter(Boolean)
     if (scopes.length > 0) oauth2.scopes = scopes

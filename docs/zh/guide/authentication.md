@@ -217,6 +217,7 @@ rules:
 |-------|---------|-------------|
 | `oauth2.scopes` | 按提供商决定（见下表） | 请求的 OAuth 权限范围 |
 | `oauth2.redirect_url` | 从请求 host 自动生成（`/oauth2/callback`） | 自定义回调 URL；其**路径**同时作为回调路径（见下） |
+| `oauth2.base_url` | doreamon 为 `https://login.zcorky.com`；auth0/okta 必填 | 登录站基地址（仅 `doreamon`、`auth0`、`okta` 支持，见下） |
 
 **各提供商默认 scopes：**
 
@@ -253,6 +254,37 @@ auth:
 
 回调路径是 OAuth2 流程专用的：不带 `code`/`state` 的请求访问该路径会返回 **401**，
 因此请把它指向后端服务不需要的路径。
+
+### 登录站基地址（doreamon / auth0 / okta）
+
+`oauth2.base_url` 用于私有化部署的身份提供商：授权页、`/token`、`/user` 都要求以该地址为前缀。
+
+| 提供商 | 是否必填 | 默认值 | 说明 |
+|--------|---------|--------|------|
+| `doreamon` | 可选 | `https://login.zcorky.com` | 哆啦A梦登录站，端点为 `{base}/v2/authorize`、`{base}/token`、`{base}/user` |
+| `auth0` | **必填** | — | 租户域名，例如 `https://acme.auth0.com` |
+| `okta` | **必填** | — | 租户域名，例如 `https://acme.okta.com` |
+| 其他提供商 | 不支持 | — | 配置该字段会直接启动失败 |
+
+```yaml
+auth:
+  type: oauth2
+  oauth2:
+    provider: doreamon
+    client_id: ...
+    client_secret: ...
+    base_url: https://login.yss.example.com
+```
+
+校验在启动 / 重载配置时执行，非法配置直接拒绝，不会带着坏地址上线：
+
+- 必须是绝对地址、scheme 为 `http` 或 `https`，且必须带 host；
+- 不允许 query、fragment、userinfo（`user:pass@`）；
+- 尾部 `/` 会被去掉，避免拼出 `//v2/authorize`；
+- 非 `doreamon` / `auth0` / `okta` 的提供商不允许配置；`auth0` / `okta` 不配置则启动失败。
+
+换基地址只影响登录站：回调仍是 ingress 自己的 `redirect_uri`，但要把这套回调地址登记到新登录站的
+OAuth 应用白名单；生产环境建议同时显式配置 `oauth2.redirect_url`（见上一节）。
 
 ### Connect JWT Headers
 
