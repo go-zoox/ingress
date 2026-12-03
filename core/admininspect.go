@@ -13,14 +13,14 @@ import (
 // It reflects the merged rules[].waf config (global baseline + route patch).
 type IPAllowlistSummary struct {
 	// Enabled is true when the route runs WAF and has a non-empty allow/deny list.
-	Enabled     bool     `json:"enabled"`
-	Allow       []string `json:"allow,omitempty"`
-	Deny        []string `json:"deny,omitempty"`
+	Enabled          bool     `json:"enabled"`
+	Allow            []string `json:"allow,omitempty"`
+	Deny             []string `json:"deny,omitempty"`
 	AllowBypassPaths []string `json:"allow_bypass_paths,omitempty"`
-	AllowCount  int      `json:"allow_count"`
-	DenyCount   int      `json:"deny_count"`
-	BypassCount int      `json:"bypass_count"`
-	BlockStatus int      `json:"block_status"`
+	AllowCount       int      `json:"allow_count"`
+	DenyCount        int      `json:"deny_count"`
+	BypassCount      int      `json:"bypass_count"`
+	BlockStatus      int      `json:"block_status"`
 }
 
 // RouteRow is a flattened routing entry for admin UIs.
@@ -213,6 +213,14 @@ func authLabelFromService(s *service.Service) string {
 }
 
 func authLabelFromAuthFields(auth service.Auth) string {
+	label := authLabelWithoutExcludes(auth)
+	if n := len(auth.ExcludePaths); n > 0 {
+		label += fmt.Sprintf(" · 免认证 %d", n)
+	}
+	return label
+}
+
+func authLabelWithoutExcludes(auth service.Auth) string {
 	switch auth.Type {
 	case "basic":
 		cnt := len(auth.Basic.Users)

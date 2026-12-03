@@ -174,10 +174,16 @@ func buildRouteDetail(ri, pi int, r *rule.Rule, path string, b rule.Backend, hea
 	// Auth info
 	if b.Service.Auth.Type != "" {
 		enabled := b.Service.Auth.IsEnabled()
+		excludePaths := make([]string, 0, len(b.Service.Auth.ExcludePaths))
+		for _, entry := range b.Service.Auth.ExcludePaths {
+			excludePaths = append(excludePaths, entry.Match)
+		}
 		authDetail := zoox.H{
-			"type":    b.Service.Auth.Type,
-			"enabled": enabled,
-			"summary": authSummaryLabel(b.Service.Auth),
+			"type":          b.Service.Auth.Type,
+			"enabled":       enabled,
+			"summary":       authSummaryLabel(b.Service.Auth),
+			"exclude_paths": excludePaths,
+			"exclude_count": len(excludePaths),
 		}
 		detail["auth"] = authDetail
 	} else {
@@ -281,6 +287,14 @@ func authSummaryLabel(auth coresvc.Auth) string {
 	if auth.Type == "" {
 		return ""
 	}
+	label := authTypeSummaryLabel(auth)
+	if n := len(auth.ExcludePaths); n > 0 {
+		label += " · 免认证 " + strconv.Itoa(n)
+	}
+	return label
+}
+
+func authTypeSummaryLabel(auth coresvc.Auth) string {
 	switch auth.Type {
 	case "basic":
 		return "basic (" + strconv.Itoa(len(auth.Basic.Users)) + " users)"

@@ -3,7 +3,6 @@ package config
 import (
 	"strings"
 
-	zcfg "github.com/go-zoox/config"
 	"github.com/go-zoox/fs"
 	ingcore "github.com/go-zoox/ingress/core"
 )
@@ -44,7 +43,7 @@ func logPathsFromIngressConfig(configPath string) (access, errorLog string) {
 		return "", ""
 	}
 	var cfg ingcore.Config
-	if err := zcfg.Load(&cfg, &zcfg.LoadOptions{FilePath: configPath}); err != nil {
+	if err := ingcore.LoadConfigFile(&cfg, configPath); err != nil {
 		return "", ""
 	}
 	if err := ingcore.ResolveConfigPaths(&cfg, configPath); err != nil {

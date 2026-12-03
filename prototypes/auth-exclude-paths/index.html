@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>认证免认证路径 — Ingress 管理后台原型</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/app.css" />
+  </head>
+  <body>
+    <div class="proto-banner">
+      <span><strong>产品原型</strong> · 认证免认证路径（auth.exclude_paths）· 模拟数据，不连接真实 ingress 进程</span>
+      <span class="tag">auth-exclude-paths · v0.1</span>
+    </div>
+
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">Ingress Console <span>单机运维管理</span></div>
+        <nav class="nav" aria-label="主导航">
+          <div class="nav-group">
+            <div class="nav-group-label">监控</div>
+            <span class="nav-item is-inert" aria-disabled="true">总览</span>
+            <span class="nav-item is-inert" aria-disabled="true">事件</span>
+            <span class="nav-item is-inert" aria-disabled="true">日志</span>
+          </div>
+          <div class="nav-group">
+            <div class="nav-group-label">流量</div>
+            <span class="nav-item active" aria-current="page">路由</span>
+            <span class="nav-item is-inert" aria-disabled="true">服务</span>
+            <span class="nav-item is-inert" aria-disabled="true">缓存</span>
+          </div>
+          <div class="nav-group">
+            <div class="nav-group-label">安全</div>
+            <span class="nav-item is-inert" aria-disabled="true">WAF</span>
+            <span class="nav-item is-inert" aria-disabled="true">TLS</span>
+          </div>
+          <div class="nav-group">
+            <div class="nav-group-label">系统</div>
+            <span class="nav-item is-inert" aria-disabled="true">配置</span>
+            <span class="nav-item is-inert" aria-disabled="true">设置</span>
+          </div>
+        </nav>
+        <div class="sidebar-footer">
+          配置路径<br />
+          <code>examples/admin-console/ingress.yaml</code>
+        </div>
+      </aside>
+
+      <main class="main">
+        <!-- ==================== 路由列表 ==================== -->
+        <section class="view" id="view-routes">
+          <header class="page-header">
+            <div>
+              <h1>路由</h1>
+              <p>路由规则增删改查；认证免认证路径在「编辑路由 → 认证授权」中配置，保存并发布 reload 后生效</p>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn btn-sm" id="btn-reload" title="原型：重置为初始模拟数据">重载原型</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-publish" disabled>保存与发布</button>
+            </div>
+          </header>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>路由规则</h2>
+              <div class="toolbar">
+                <span class="dirty-badge" id="dirty-badge" hidden>未保存</span>
+                <span class="panel-sub" id="rules-sub">4 条规则</span>
+              </div>
+            </div>
+            <div class="panel-body panel-table-wrap">
+              <table class="data" id="rules-table">
+                <thead>
+                  <tr>
+                    <th class="col-drag" aria-label="排序"></th>
+                    <th class="col-idx">#</th>
+                    <th>状态</th>
+                    <th>Host</th>
+                    <th>类型</th>
+                    <th>Backend</th>
+                    <th>认证</th>
+                    <th>Paths</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="rules-tbody"></tbody>
+              </table>
+              <p class="form-hint">
+                列表顺序即匹配优先级；「认证」列展示认证类型与免认证路径数量，点击「编辑」进入认证授权分区。
+              </p>
+              <p class="form-hint">
+                免认证路径只跳过认证阶段：封禁名单、限流、WAF、维护模式、IP 白名单与安全响应头仍按原逻辑执行。
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 路由详情 ==================== -->
+        <section class="view" id="view-detail" hidden></section>
+      </main>
+    </div>
+
+    <div id="drawer-root"></div>
+    <div id="modal-root"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+    <script src="js/exclude-utils.js"></script>
+    <script src="js/mock-data.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

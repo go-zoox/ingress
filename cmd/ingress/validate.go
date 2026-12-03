@@ -4,7 +4,6 @@ import (
 	"os"
 
 	"github.com/go-zoox/cli"
-	"github.com/go-zoox/config"
 	"github.com/go-zoox/core-utils/fmt"
 	"github.com/go-zoox/fs"
 	"github.com/go-zoox/ingress/core"
@@ -56,9 +55,7 @@ func validateConfigFile(configFilePath string) error {
 	}
 
 	var cfg core.Config
-	if err := config.Load(&cfg, &config.LoadOptions{
-		FilePath: configFilePath,
-	}); err != nil {
+	if err := core.LoadConfigFile(&cfg, configFilePath); err != nil {
 		return fmt.Errorf("invalid config format in file(%s): %s", configFilePath, err)
 	}
 	if err := core.FinalizeLoadedConfig(&cfg, configFilePath, content); err != nil {

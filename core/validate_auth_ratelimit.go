@@ -39,6 +39,11 @@ func validateRateLimit(cfg rule.RateLimit, loc string) error {
 }
 
 func validateServiceAuth(auth service.Auth, loc string) error {
+	// Validate exclude_paths even when auth is disabled: a non-empty list is a
+	// silent no-op and almost certainly a mistake.
+	if err := validateAuthExcludePaths(auth, loc); err != nil {
+		return err
+	}
 	if !auth.IsEnabled() {
 		return nil
 	}

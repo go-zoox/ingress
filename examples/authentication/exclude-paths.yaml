@@ -1,0 +1,42 @@
+# Authentication with public (unauthenticated) paths.
+#
+# `auth.exclude_paths` skips ONLY the authentication stage for matching request
+# paths. Everything else still runs: runtime bans, rate limiting, WAF,
+# maintenance mode, security headers, and the upstream proxy.
+#
+# Entries are matched in order against the request path (query string excluded):
+#   - /healthz              -> exact   (auto: no pattern characters)
+#   - /assets/              -> prefix  (auto: trailing slash)
+#   - /static/*             -> prefix  (auto: trailing star)
+#   - ^/api/v1/webhook/.*$  -> regexp  (auto: regexp metacharacters)
+#   - match: /login         -> explicit form
+#     match_type: exact     -> exact | prefix | regexp
+#
+# Invalid configurations are rejected by `ingress validate`:
+#   - authentication callback paths cannot be excluded
+#   - rules that match every path (e.g. prefix `/`) are rejected
+#   - duplicate entries, malformed regexps, non-canonical paths
+port: 8080
+
+rules:
+  - host: app.example.com
+    backend:
+      service:
+        name: app
+        port: 3000
+        protocol: http
+        auth:
+          type: oauth2
+          oauth2:
+            provider: doreamon
+            client_id: "ingress-client-id"
+            client_secret: "ingress-client-secret"
+          exclude_paths:
+            - /healthz
+            - /readyz
+            - /favicon.ico
+            - /assets/
+            - /static/*
+            - ^/api/v1/webhook/.*$
+            - match: /public/announcement
+              match_type: exact

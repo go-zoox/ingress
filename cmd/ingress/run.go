@@ -6,7 +6,6 @@ import (
 	"syscall"
 
 	"github.com/go-zoox/cli"
-	"github.com/go-zoox/config"
 	"github.com/go-zoox/core-utils/fmt"
 	"github.com/go-zoox/fs"
 	"github.com/go-zoox/ingress"
@@ -56,9 +55,7 @@ func Run() *cli.Command {
 					return fmt.Errorf("config file(%s) not found", configFilePath)
 				}
 
-				if err := config.Load(&cfg, &config.LoadOptions{
-					FilePath: configFilePath,
-				}); err != nil {
+				if err := core.LoadConfigFile(&cfg, configFilePath); err != nil {
 					return fmt.Errorf("failed to read config file: %s", err)
 				}
 				if err := core.FinalizeLoadedConfig(&cfg, configFilePath, nil); err != nil {
@@ -100,9 +97,7 @@ func Run() *cli.Command {
 					switch sig {
 					case syscall.SIGHUP:
 						var cfg core.Config
-						if err := config.Load(&cfg, &config.LoadOptions{
-							FilePath: configFilePath,
-						}); err != nil {
+						if err := core.LoadConfigFile(&cfg, configFilePath); err != nil {
 							logger.Errorf("failed to read config file: %s", err)
 							return
 						}

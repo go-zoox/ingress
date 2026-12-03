@@ -3,7 +3,6 @@ package service
 import (
 	"fmt"
 
-	zcfg "github.com/go-zoox/config"
 	ingcore "github.com/go-zoox/ingress/core"
 )
 
@@ -59,7 +58,7 @@ func (s *Scenarios) SetActive(id string) (ingcore.ScenariosResponse, error) {
 
 func (s *Scenarios) loadRawConfig() (*ingcore.Config, error) {
 	var cfg ingcore.Config
-	if err := zcfg.Load(&cfg, &zcfg.LoadOptions{FilePath: s.ingress.ConfigPath()}); err != nil {
+	if err := ingcore.LoadConfigFile(&cfg, s.ingress.ConfigPath()); err != nil {
 		return nil, err
 	}
 	return &cfg, nil

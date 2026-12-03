@@ -335,7 +335,59 @@ if err != nil {
 userID := claims.Get("id").String()
 ```
 
-### 认证流程
+### 免认证路径
+
+整站开启认证时，`auth.exclude_paths` 可以让指定请求路径不经过认证 —
+健康检查、其它系统的回调、静态资源、公开落地页等。
+
+```yaml
+rules:
+  - host: app.example.com
+    backend:
+      service:
+        name: app
+        port: 3000
+        auth:
+          type: oauth2
+          oauth2:
+            provider: doreamon
+            client_id: "..."
+            client_secret: "..."
+          exclude_paths:
+            - /healthz              # 精确
+            - /assets/              # 前缀
+            - /static/*             # 前缀（结尾 *）
+            - ^/api/v1/webhook/.*$  # 正则
+            - match: /login         # 显式写法
+              match_type: exact     # exact | prefix | regexp
+```
+
+匹配规则：
+
+| 值 | 实际 `match_type` | 示例 |
+| --- | --- | --- |
+| `/healthz` | `exact` | 只匹配 `/healthz` |
+| `/assets/` | `prefix` | 匹配 `/assets/` 及其下所有路径 |
+| `/static/*` | `prefix` | 去掉结尾 `*`，匹配 `/static/` 及其下所有路径 |
+| `^/api/v1/webhook/.*$` | `regexp` | 用 Go 正则匹配请求路径 |
+| `match: /login` + `match_type` | 按声明 | 显式控制 |
+
+语义：
+
+- 按顺序匹配，**先命中先生效**。
+- 只跳过认证阶段（包括 OAuth2/OIDC 的会话跳转）；封禁、限流、WAF、维护模式、
+  安全响应头、上游代理仍然生效。
+- 只匹配请求路径，忽略 query，大小写敏感。
+- 非规范路径（`//healthz`、`/a/../healthz`、反斜杠、`%2e` / `%2f` / `%5c`）
+  即使能匹配也**不会**被豁免。
+- `auth.enabled: false` 或 `auth.type` 为空却配置了 `exclude_paths` 会报错
+  （否则列表静默无效）。
+- 不允许豁免认证回调路径（默认 `/oauth2/callback`，配置了 `redirect_url`
+  时取其 path），否则登录流程会断开。
+- 能匹配所有路径的条目（前缀 `/`、`^.*$` 之类正则）会被拒绝，避免误关认证。
+- 请求真正跳过认证时，访问日志会输出 `auth_skip=1`。
+
+## 认证流程
 
 1. 客户端访问 `https://example.com/protected`
 2. Ingress 检测到无会话 → 生成 CSRF state → 重定向到提供商登录页

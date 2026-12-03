@@ -1,10 +1,22 @@
+import { useState } from 'react'
 import {
   FormCheckbox,
   FormField,
   FormSection,
   FormSelectField,
 } from '../Form'
-import type { BackendForm } from '../../lib/configEntities'
+import { authExcludeFormContext, type BackendForm } from '../../lib/configEntities'
+import {
+  AUTH_EXCLUDE_MATCH_TYPES,
+  AUTH_EXCLUDE_TYPE_LABELS,
+  autoInferenceLabel,
+  buildAuthYAML,
+  evaluateEntries,
+  isCanonicalPath,
+  validateEntries,
+  type AuthExcludeEvaluation,
+  type AuthExcludePathForm,
+} from '../../lib/authExcludePaths'
 
 const OAUTH2_PROVIDERS = [
   { value: '', label: '选择 Provider...' },
@@ -21,6 +33,15 @@ const OAUTH2_PROVIDERS = [
 ]
 
 const OAUTH2_BASE_URL_PROVIDERS = ['doreamon', 'auth0', 'okta']
+
+const AUTH_EXCLUDE_PRESETS = [
+  '/healthz',
+  '/readyz',
+  '/favicon.ico',
+  '/assets/',
+  '/static/*',
+  '^/api/v1/webhook/.*$',
+]
 
 export function AuthFormFields<T extends BackendForm>({
   form,
@@ -317,6 +338,253 @@ export function AuthFormFields<T extends BackendForm>({
           />
         </>
       )}
+
+      {form.auth_type !== '' && (
+        <AuthExcludePathsEditor
+          entries={form.auth_exclude_paths}
+          authEnabled={authExcludeFormContext(form).authEnabled}
+          callbackPaths={authExcludeFormContext(form).callbackPaths}
+          idPrefix={idPrefix}
+          onChange={(entries) => patch((n) => { n.auth_exclude_paths = entries })}
+        />
+      )}
+    </FormSection>
+  )
+}
+
+const authExcludeRowStyle = {
+  display: 'flex',
+  gap: '0.5rem',
+  alignItems: 'flex-end',
+  marginBottom: '0.25rem',
+} as const
+
+/**
+ * Editor for `backend.service.auth.exclude_paths`.
+ *
+ * Semantics mirror the Go side: ordered first-match wins, auto inference,
+ * non-canonical request paths fail closed. Error-level issues block saving via
+ * `backendSaveDisabled` / `ruleSaveDisabled` in `lib/configEntities.ts`.
+ */
+function AuthExcludePathsEditor({
+  entries,
+  authEnabled,
+  callbackPaths,
+  idPrefix,
+  onChange,
+}: {
+  entries: AuthExcludePathForm[]
+  authEnabled: boolean
+  callbackPaths: string[]
+  idPrefix: string
+  onChange: (entries: AuthExcludePathForm[]) => void
+}) {
+  const [trialPath, setTrialPath] = useState('')
+  const [trialResult, setTrialResult] = useState<AuthExcludeEvaluation | null>(null)
+
+  const list = Array.isArray(entries) ? entries : []
+  const validation = validateEntries(list, { authEnabled, callbackPaths })
+  const globalIssues = validation.issues.filter((issue) => issue.index === undefined)
+
+  const update = (next: AuthExcludePathForm[]) => {
+    setTrialResult(null)
+    onChange(next)
+  }
+
+  const updateEntry = (index: number, patch: Partial<AuthExcludePathForm>) => {
+    const next = list.map((entry, i) => (i === index ? { ...entry, ...patch } : entry))
+    update(next)
+  }
+
+  const moveEntry = (index: number, delta: number) => {
+    const target = index + delta
+    if (target < 0 || target >= list.length) return
+    const next = [...list]
+    const tmp = next[index]
+    next[index] = next[target]
+    next[target] = tmp
+    update(next)
+  }
+
+  const addEntry = (match = '') => update([...list, { match, match_type: 'auto' }])
+
+  const addPreset = (match: string) => {
+    if (list.some((entry) => entry.match.trim() === match)) return
+    addEntry(match)
+  }
+
+  const trial = () => {
+    setTrialResult(evaluateEntries(list, trialPath))
+  }
+
+  return (
+    <FormSection title="免认证路径 auth.exclude_paths">
+      <p className="form-hint">
+        只跳过认证阶段；WAF / 限流 / 维护模式仍会执行。按顺序匹配，首条命中生效，只匹配请求 path（不含 query，大小写敏感）。
+      </p>
+
+      {list.length === 0 && (
+        <p className="form-hint">暂无免认证路径。可直接添加，或使用下方常用预设。</p>
+      )}
+
+      {list.map((entry, index) => {
+        const rowIssues = validation.results.find((result) => result.index === index)?.issues ?? []
+        return (
+          <div key={index}>
+            <div style={authExcludeRowStyle}>
+              <span className="form-hint" style={{ minWidth: '1.25rem', textAlign: 'right' }}>
+                {index + 1}
+              </span>
+              <div style={{ flex: '1 1 0', minWidth: 0 }}>
+                <FormField
+                  label={index === 0 ? '路径（match）' : ''}
+                  keyName={`${idPrefix}service.auth.exclude_paths[${index}].match`}
+                  placeholder="/healthz 或 ^/api/v1/webhook/.*$"
+                  value={entry.match}
+                  onChange={(e) => updateEntry(index, { match: e.target.value })}
+                />
+              </div>
+              <div style={{ width: '8.5rem' }}>
+                <FormSelectField
+                  label={index === 0 ? '匹配方式' : ''}
+                  keyName={`${idPrefix}service.auth.exclude_paths[${index}].match_type`}
+                  value={entry.match_type}
+                  onChange={(e) => {
+                    updateEntry(index, {
+                      match_type: e.target.value as AuthExcludePathForm['match_type'],
+                    })
+                  }}
+                >
+                  {AUTH_EXCLUDE_MATCH_TYPES.map((type) => (
+                    <option key={type} value={type}>{AUTH_EXCLUDE_TYPE_LABELS[type]}</option>
+                  ))}
+                </FormSelectField>
+              </div>
+              <div style={{ display: 'flex', gap: '0.25rem', alignItems: 'center', paddingBottom: '0.4rem' }}>
+                {entry.match_type === 'auto' && entry.match.trim() !== '' && (
+                  <span className="badge" title="auto 推断出的实际匹配方式">
+                    {autoInferenceLabel(entry)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="上移"
+                  disabled={index === 0}
+                  onClick={() => moveEntry(index, -1)}
+                >↑</button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="下移"
+                  disabled={index === list.length - 1}
+                  onClick={() => moveEntry(index, 1)}
+                >↓</button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="删除"
+                  onClick={() => update(list.filter((_, i) => i !== index))}
+                >✕</button>
+              </div>
+            </div>
+            {rowIssues.map((issue, issueIndex) => (
+              <p
+                key={issueIndex}
+                className={issue.level === 'error' ? 'form-hint form-hint-warn' : 'form-hint'}
+                style={{ marginLeft: '1.75rem' }}
+              >
+                {issue.level === 'error' ? '✕' : '!'} {issue.message}
+              </p>
+            ))}
+          </div>
+        )
+      })}
+
+      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.25rem' }}>
+        <button type="button" className="btn btn-sm" onClick={() => addEntry()}>+ 添加路径</button>
+        <span className="form-hint">常用预设：</span>
+        {AUTH_EXCLUDE_PRESETS.map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            className="btn btn-sm"
+            title={`添加 ${preset}`}
+            onClick={() => addPreset(preset)}
+          >{preset}</button>
+        ))}
+      </div>
+
+      {(validation.errors.length > 0 || validation.warnings.length > 0) && (
+        <div style={{ marginTop: '0.5rem' }}>
+          {validation.errors.length > 0 && (
+            <p className="form-hint form-hint-warn">
+              ✕ {validation.errors.length} 个错误（修正后才能保存）
+            </p>
+          )}
+          {validation.warnings.length > 0 && (
+            <p className="form-hint">! {validation.warnings.length} 个警告</p>
+          )}
+          {globalIssues.map((issue, index) => (
+            <p
+              key={index}
+              className={issue.level === 'error' ? 'form-hint form-hint-warn' : 'form-hint'}
+            >
+              {issue.level === 'error' ? '✕' : '!'} {issue.message}
+            </p>
+          ))}
+        </div>
+      )}
+      {validation.issues.length === 0 && list.length > 0 && (
+        <p className="form-hint">✓ 校验通过：{list.length} 条路径</p>
+      )}
+
+      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', marginTop: '0.5rem' }}>
+        <div style={{ flex: '1 1 0', minWidth: 0 }}>
+          <FormField
+            label="认证试算（输入请求 path）"
+            keyName={`${idPrefix}service.auth.exclude_paths.__trial`}
+            placeholder="/healthz"
+            value={trialPath}
+            onChange={(e) => {
+              setTrialPath(e.target.value)
+              setTrialResult(null)
+            }}
+          />
+        </div>
+        <button type="button" className="btn btn-sm" onClick={trial}>试算</button>
+      </div>
+      {trialResult && (
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          {trialResult.status === 'excluded' ? (
+            <>
+              <span className="badge badge-block">免认证</span>
+              <span className="form-hint">
+                命中第 {trialResult.index + 1} 条：<code>{list[trialResult.index]?.match}</code>
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="badge badge-audit">需认证</span>
+              <span className="form-hint">
+                {trialPath.trim() !== '' && !isCanonicalPath(trialPath.trim())
+                  ? '非规范 path（//、. ..、反斜杠、%2e 等），服务端按需认证处理'
+                  : '未命中任何免认证路径'}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      <details style={{ marginTop: '0.5rem' }}>
+        <summary className="form-hint" style={{ cursor: 'pointer' }}>
+          预览将写入 ingress.yaml 的 auth.exclude_paths 片段
+        </summary>
+        <pre
+          className="form-hint"
+          style={{ whiteSpace: 'pre-wrap', margin: '0.25rem 0 0', padding: '0.5rem', border: '1px solid rgba(127,127,127,0.25)', borderRadius: '4px' }}
+        >{buildAuthYAML({ exclude_paths: list })}</pre>
+      </details>
     </FormSection>
   )
 }

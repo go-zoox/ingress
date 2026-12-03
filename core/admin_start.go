@@ -2,8 +2,6 @@ package core
 
 import (
 	"fmt"
-
-	"github.com/go-zoox/config"
 )
 
 func (c *core) ReloadFromFile() error {
@@ -11,7 +9,7 @@ func (c *core) ReloadFromFile() error {
 		return fmt.Errorf("ingress config path is not set")
 	}
 	var cfg Config
-	if err := config.Load(&cfg, &config.LoadOptions{FilePath: c.configFilePath}); err != nil {
+	if err := LoadConfigFile(&cfg, c.configFilePath); err != nil {
 		return fmt.Errorf("read config: %w", err)
 	}
 	if err := FinalizeLoadedConfig(&cfg, c.configFilePath, nil); err != nil {

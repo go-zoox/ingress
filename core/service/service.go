@@ -84,6 +84,14 @@ type Auth struct {
 
 	// type: oidc
 	OIDC OIDCAuth `config:"oidc"`
+
+	// ExcludePaths lists request paths that skip authentication. Ordered, first
+	// match wins. Entries are strings or {match, match_type}; match_type is
+	// auto (default), exact, prefix, or regex. Only authentication is skipped:
+	// runtime bans, rate limits, WAF, and maintenance still apply.
+	ExcludePaths []AuthExcludePath `config:"exclude_paths"`
+	// CompiledExcludePaths is the compiled form used at request time.
+	CompiledExcludePaths []AuthExcludePathCompiled `config:"-"`
 }
 
 type BasicAuth struct {

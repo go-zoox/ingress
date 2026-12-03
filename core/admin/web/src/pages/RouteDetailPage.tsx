@@ -23,6 +23,31 @@ const TAB_REFRESH_MS = 5000
 
 type TabKey = 'logs' | 'waf' | 'cache'
 
+type AuthExcludeDetail = {
+  exclude_paths: string[]
+  exclude_count: number
+}
+
+/**
+ * Read `auth.exclude_paths` / `auth.exclude_count` from the route detail payload.
+ * The Go side may not have added these fields yet (and nil slices serialize as
+ * null), so normalize defensively instead of trusting the `RouteDetail` type.
+ */
+function normalizeAuthExcludeDetail(auth: NonNullable<RouteDetail['auth']>): AuthExcludeDetail {
+  const raw = auth as unknown as { exclude_paths?: unknown; exclude_count?: unknown }
+  const excludePaths = Array.isArray(raw.exclude_paths)
+    ? raw.exclude_paths.filter((path): path is string => typeof path === 'string')
+    : []
+  const excludeCount =
+    typeof raw.exclude_count === 'number' && Number.isFinite(raw.exclude_count)
+      ? raw.exclude_count
+      : excludePaths.length
+  return {
+    exclude_paths: excludePaths,
+    exclude_count: Math.max(excludeCount, excludePaths.length),
+  }
+}
+
 export function RouteDetailPage() {
   const { ruleIndex, pathIndex } = useParams<{ ruleIndex: string; pathIndex: string }>()
   const navigate = useNavigate()
@@ -173,6 +198,10 @@ export function RouteDetailPage() {
   const viewHost = scopeHost || detail.host
   const viewPath = scopePath || detail.path
   const hasScope = Boolean(scopeHost || scopePath)
+  const authExclude = detail.auth ? normalizeAuthExcludeDetail(detail.auth) : null
+  const showAuthExclude =
+    authExclude !== null &&
+    (authExclude.exclude_count > 0 || authExclude.exclude_paths.length > 0)
 
   const tabs: { key: TabKey; label: string }[] = [
     { key: 'logs', label: '访问日志' },
@@ -283,7 +312,33 @@ export function RouteDetailPage() {
                       <span className={`badge ${detail.auth.enabled ? 'badge-block' : 'badge-audit'}`}>
                         {detail.auth.summary || detail.auth.type}
                       </span>
+                      {showAuthExclude && authExclude && (
+                        <>
+                          {' · '}
+                          免认证 {authExclude.exclude_count} 条
+                        </>
+                      )}
                     </dd>
+                    {showAuthExclude && authExclude && (
+                      <>
+                        <dt>免认证路径</dt>
+                        <dd>
+                          <ul style={{ margin: 0, paddingLeft: '1.1rem' }}>
+                            {authExclude.exclude_paths.map((path, index) => (
+                              <li key={`${index}-${path}`}><code>{path}</code></li>
+                            ))}
+                            {authExclude.exclude_paths.length === 0 && (
+                              <li className="form-hint">服务端未返回明细</li>
+                            )}
+                          </ul>
+                          {authExclude.exclude_count > authExclude.exclude_paths.length && (
+                            <p className="form-hint">
+                              仅展示前 {authExclude.exclude_paths.length} 条
+                            </p>
+                          )}
+                        </dd>
+                      </>
+                    )}
                   </>
                 )}
 

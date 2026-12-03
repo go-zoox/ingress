@@ -348,7 +348,64 @@ if err != nil {
 userID := claims.Get("id").String()
 ```
 
-### Authentication Flow
+### Excluding Paths from Authentication
+
+`auth.exclude_paths` keeps authentication enabled for the whole site while
+letting specific request paths through unauthenticated — health probes, OAuth
+callbacks of other systems, static assets, public landing pages, etc.
+
+```yaml
+rules:
+  - host: app.example.com
+    backend:
+      service:
+        name: app
+        port: 3000
+        auth:
+          type: oauth2
+          oauth2:
+            provider: doreamon
+            client_id: "..."
+            client_secret: "..."
+          exclude_paths:
+            - /healthz              # exact
+            - /assets/              # prefix
+            - /static/*             # prefix (trailing star)
+            - ^/api/v1/webhook/.*$  # regexp
+            - match: /login         # explicit form
+              match_type: exact     # exact | prefix | regexp
+```
+
+Matching rules:
+
+| Value | Effective `match_type` | Example |
+| --- | --- | --- |
+| `/healthz` | `exact` | matches only `/healthz` |
+| `/assets/` | `prefix` | matches `/assets/` and everything below it |
+| `/static/*` | `prefix` | trailing `*` is stripped; matches `/static/` and below |
+| `^/api/v1/webhook/.*$` | `regexp` | Go regexp against the request path |
+| `match: /login` + `match_type` | as declared | explicit control |
+
+Semantics:
+
+- Entries are evaluated **in order**, first match wins.
+- Only the authentication stage is skipped (including the OAuth2/OIDC session
+  redirect). Runtime bans, rate limiting, WAF, maintenance mode, security
+  headers, and the upstream proxy still apply.
+- Only the request path is matched — the query string is ignored and matching
+  is case-sensitive.
+- Non-canonical paths (`//healthz`, `/a/../healthz`, backslashes, `%2e` /
+  `%2f` / `%5c` sequences) are **never** exempted, even if they would match.
+- `auth.enabled: false` or an empty `auth.type` with `exclude_paths` set is a
+  configuration error (the list would silently do nothing).
+- Excluding the provider callback path (default `/oauth2/callback`, or the
+  `redirect_url` path when configured) is rejected — it would break the login
+  flow.
+- Entries that match every path (prefix `/`, regexps such as `^.*$`) are
+  rejected to prevent accidentally disabling authentication.
+- Access logs add `auth_skip=1` when a request actually skips authentication.
+
+## Authentication Flow
 
 1. Client visits `https://example.com/protected`
 2. Ingress detects no session → generates CSRF state → redirects to provider login
