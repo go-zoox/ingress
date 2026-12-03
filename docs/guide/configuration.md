@@ -304,6 +304,7 @@ rules:
             users:
               - username: admin
                 password: admin123
+          # exclude_paths: ["/healthz", "/assets/"]  # optional — skip auth for these paths
         healthcheck:            # Service health check (optional)
           enable: true
           method: GET
@@ -485,6 +486,7 @@ Extra fields (space-separated `key=value`):
 - `upstream_status`: upstream or handler status code
 - `upstream_response_length`: bytes (`-1` when unknown)
 - `upstream_response_time`: duration in milliseconds (e.g. `12ms`)
+- `auth_skip`: `auth_skip=1` when the request path matched **`auth.exclude_paths`** and authentication was actually skipped; omitted otherwise
 
 Example:
 

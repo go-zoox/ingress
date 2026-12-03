@@ -10,12 +10,15 @@ import (
 )
 
 type accessLogMeta struct {
-	CacheHit               bool
-	WAFBlock               bool
-	BanBlock               bool
-	RateLimitBlock         bool
-	MaintenanceBlock       bool
-	IPAllowBypass          bool
+	CacheHit         bool
+	WAFBlock         bool
+	BanBlock         bool
+	RateLimitBlock   bool
+	MaintenanceBlock bool
+	IPAllowBypass    bool
+	// AuthSkip is true only when authentication was due to run but the request
+	// path matched auth.exclude_paths (not when auth is disabled entirely).
+	AuthSkip               bool
 	UpstreamStatus         int
 	UpstreamResponseLength int64
 	UpstreamResponseTime   time.Duration
@@ -138,6 +141,9 @@ func buildAccessLogExtraFields(req *http.Request, meta accessLogMeta) string {
 	)
 	if meta.IPAllowBypass {
 		line += " ip_allow_bypass=1"
+	}
+	if meta.AuthSkip {
+		line += " auth_skip=1"
 	}
 	return line
 }

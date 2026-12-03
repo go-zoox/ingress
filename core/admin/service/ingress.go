@@ -8,10 +8,9 @@ import (
 	"strings"
 	"syscall"
 
-	zcfg "github.com/go-zoox/config"
 	"github.com/go-zoox/fs"
-	admincfg 	"github.com/go-zoox/ingress/core/admin/config"
 	ingcore "github.com/go-zoox/ingress/core"
+	admincfg "github.com/go-zoox/ingress/core/admin/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -64,7 +63,7 @@ func (s *Ingress) LoadConfigFromYAML(content string) (*ingcore.Config, error) {
 		return nil, err
 	}
 	var cfg ingcore.Config
-	if err := zcfg.Load(&cfg, &zcfg.LoadOptions{FilePath: tmpPath}); err != nil {
+	if err := ingcore.LoadConfigFile(&cfg, tmpPath); err != nil {
 		return nil, err
 	}
 	if err := ingcore.FinalizeLoadedConfig(&cfg, s.ConfigPath(), []byte(content)); err != nil {
@@ -79,7 +78,7 @@ func (s *Ingress) LoadConfig() (*ingcore.Config, error) {
 		return nil, fmt.Errorf("config file(%s) not found", path)
 	}
 	var cfg ingcore.Config
-	if err := zcfg.Load(&cfg, &zcfg.LoadOptions{FilePath: path}); err != nil {
+	if err := ingcore.LoadConfigFile(&cfg, path); err != nil {
 		return nil, err
 	}
 	if err := ingcore.FinalizeLoadedConfig(&cfg, path, nil); err != nil {
@@ -108,7 +107,7 @@ func (s *Ingress) ValidateYAML(content string) error {
 	}
 
 	var cfg ingcore.Config
-	if err := zcfg.Load(&cfg, &zcfg.LoadOptions{FilePath: tmpPath}); err != nil {
+	if err := ingcore.LoadConfigFile(&cfg, tmpPath); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	if err := ingcore.FinalizeLoadedConfig(&cfg, s.ConfigPath(), []byte(content)); err != nil {

@@ -70,6 +70,10 @@ func (c *core) prepare() error {
 		return fmt.Errorf("compile backend.cache paths: %w", err)
 	}
 
+	if err := compileAllAuthExcludePaths(c.cfg); err != nil {
+		return fmt.Errorf("compile auth.exclude_paths: %w", err)
+	}
+
 	c.wafByRuleIdx, c.wafFallback, err = waf.CompileIngress(c.cfg.WAF, c.cfg.Rules)
 	if err != nil {
 		return fmt.Errorf("compile waf: %w", err)

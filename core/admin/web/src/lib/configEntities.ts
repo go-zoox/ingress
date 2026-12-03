@@ -12,6 +12,16 @@ import {
   redirectToYAML,
   type RedirectFormSlice,
 } from './redirectForm'
+import {
+  AUTH_EXCLUDE_MATCH_TYPES,
+  hasErrorIssues,
+  resolveCallbackPaths,
+  validateEntries,
+  type AuthExcludePathForm,
+  type AuthExcludeValidation,
+} from './authExcludePaths'
+
+export type { AuthExcludeMatchType, AuthExcludePathForm } from './authExcludePaths'
 
 export type SSLForm = {
   domain: string
@@ -177,6 +187,8 @@ export type BackendForm = {
   auth_oidc_scopes: string
   auth_oidc_issuer: string
   auth_oidc_audience: string
+  // auth exclude paths (`auth.exclude_paths`)
+  auth_exclude_paths: AuthExcludePathForm[]
   // healthcheck fields
   health_check_enable: boolean
   health_check_method: string
@@ -630,6 +642,28 @@ function buildRateLimit(form: RateLimitFormSlice): Record<string, unknown> | und
   return rl
 }
 
+function normalizeAuthExcludeMatchType(value: string): AuthExcludePathForm['match_type'] {
+  const normalized = value.trim().toLowerCase()
+  return (AUTH_EXCLUDE_MATCH_TYPES as readonly string[]).includes(normalized)
+    ? (normalized as AuthExcludePathForm['match_type'])
+    : 'auto'
+}
+
+/** Map `auth.exclude_paths` YAML (string shorthand or `{match, match_type}`) to form rows. */
+function authExcludePathsToForm(raw: unknown): AuthExcludePathForm[] {
+  const list = Array.isArray(raw) ? raw : []
+  return list.map((item) => {
+    if (typeof item === 'string') {
+      return { match: item, match_type: 'auto' as const }
+    }
+    const row = obj(item)
+    return {
+      match: str(row.match),
+      match_type: normalizeAuthExcludeMatchType(str(row.match_type, 'auto')),
+    }
+  })
+}
+
 function authToForm(service: Record<string, unknown>): Pick<BackendForm,
   'auth_enabled' | 'auth_type' | 'auth_basic_users' | 'auth_bearer_tokens' |
   'auth_oauth2_provider' | 'auth_oauth2_client_id' | 'auth_oauth2_client_secret' |
@@ -639,7 +673,8 @@ function authToForm(service: Record<string, unknown>): Pick<BackendForm,
   'auth_jwt_secret' | 'auth_jwt_public_key' | 'auth_jwt_algorithm' |
   'auth_jwt_issuer' | 'auth_jwt_audience' |
   'auth_oidc_provider' | 'auth_oidc_client_id' | 'auth_oidc_client_secret' |
-  'auth_oidc_redirect_url' | 'auth_oidc_scopes' | 'auth_oidc_issuer' | 'auth_oidc_audience'
+  'auth_oidc_redirect_url' | 'auth_oidc_scopes' | 'auth_oidc_issuer' | 'auth_oidc_audience' |
+  'auth_exclude_paths'
 > {
   const auth = obj(service.auth)
   const authType = str(auth.type) as AuthFormType
@@ -695,6 +730,7 @@ function authToForm(service: Record<string, unknown>): Pick<BackendForm,
     auth_oidc_scopes: arr<string>(oidc.scopes).join(', '),
     auth_oidc_issuer: str(oidc.issuer),
     auth_oidc_audience: str(oidc.audience),
+    auth_exclude_paths: authExcludePathsToForm(auth.exclude_paths),
   }
 }
 
@@ -878,6 +914,7 @@ export function emptyBackendForm(): BackendForm {
     auth_oidc_scopes: '',
     auth_oidc_issuer: '',
     auth_oidc_audience: '',
+    auth_exclude_paths: [],
     health_check_enable: false,
     health_check_method: '',
     health_check_path: '',
@@ -1173,6 +1210,24 @@ function buildAuth(form: BackendForm): Record<string, unknown> | undefined {
     if (form.auth_oidc_issuer.trim()) oidc.issuer = form.auth_oidc_issuer.trim()
     if (form.auth_oidc_audience.trim()) oidc.audience = form.auth_oidc_audience.trim()
     auth.oidc = oidc
+  }
+
+  // `auth.exclude_paths`: auto entries use the string shorthand (the Go side
+  // re-infers the match type), explicit entries write `{match, match_type}`.
+  // An empty list omits the key entirely (auth is rebuilt from the form, so
+  // deleting the key here removes it from the saved config).
+  const excludePaths = form.auth_exclude_paths
+    .map((entry) => ({
+      match: (entry.match ?? '').trim(),
+      match_type: normalizeAuthExcludeMatchType(entry.match_type),
+    }))
+    .filter((entry) => entry.match !== '')
+  if (excludePaths.length > 0) {
+    auth.exclude_paths = excludePaths.map((entry) =>
+      entry.match_type === 'auto'
+        ? entry.match
+        : { match: entry.match, match_type: entry.match_type },
+    )
   }
 
   return auth
@@ -1705,12 +1760,35 @@ function handlerSaveDisabled(form: BackendForm): boolean {
   return false
 }
 
+/** Validation context for the auth exclude editor (`authEnabled` mirrors `(*Auth).IsEnabled`). */
+export function authExcludeFormContext(form: BackendForm): {
+  authEnabled: boolean
+  callbackPaths: string[]
+} {
+  return {
+    authEnabled: form.auth_type !== '' && form.auth_enabled !== false,
+    // Both redirect URLs are protected regardless of the selected auth type.
+    callbackPaths: resolveCallbackPaths([
+      form.auth_oauth2_redirect_url,
+      form.auth_oidc_redirect_url,
+    ]),
+  }
+}
+
+/** Validate the current form's `auth.exclude_paths` entries. */
+export function authExcludeFormValidation(form: BackendForm): AuthExcludeValidation {
+  return validateEntries(form.auth_exclude_paths, authExcludeFormContext(form))
+}
+
 export function backendSaveDisabled(form: BackendForm): boolean {
   if (form.backend_type === 'handler') return handlerSaveDisabled(form)
   if (form.backend_type === 'redirect') return !form.redirect_url.trim()
   if (form.backend_type === 'service') {
     if (!form.service_name.trim()) return true
     if (validateServiceMaintenanceForm(form) != null) return true
+    // Error-level auth exclude issues (invalid regex, callback path, match-all,
+    // duplicate, auth disabled) must not be published.
+    if (hasErrorIssues(authExcludeFormValidation(form))) return true
   }
   return false
 }

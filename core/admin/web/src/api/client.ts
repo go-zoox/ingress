@@ -867,6 +867,8 @@ export type RouteDetail = {
     type: string
     enabled: boolean
     summary: string
+    exclude_paths?: string[]
+    exclude_count?: number
   } | null
   cache: {
     enabled: boolean

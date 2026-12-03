@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/go-zoox/cli"
-	"github.com/go-zoox/config"
 	zooxfmt "github.com/go-zoox/core-utils/fmt"
 	"github.com/go-zoox/fs"
 	"github.com/go-zoox/ingress/core"
@@ -57,7 +56,7 @@ func MetricsMigrate() *cli.Command {
 			}
 
 			var cfg core.Config
-			if err := config.Load(&cfg, &config.LoadOptions{FilePath: configFilePath}); err != nil {
+			if err := core.LoadConfigFile(&cfg, configFilePath); err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
 			if err := core.FinalizeLoadedConfig(&cfg, configFilePath, nil); err != nil {

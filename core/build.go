@@ -478,8 +478,14 @@ func (c *core) build() error {
 			return false, false, proxy.NewHTTPError(500, "Service configuration is invalid")
 		}
 
+		// Authentication: auth.exclude_paths exempts matching paths from both the
+		// OAuth2/OIDC session flow and credential validation. Every other phase
+		// (bans, rate limit, WAF, maintenance) already ran above and still applies.
+		authEnabled := serviceIns.Auth.IsEnabled()
+		authSkip := authEnabled && authExcludePathMatches(&serviceIns.Auth, path)
+
 		// Handle OAuth2 / OIDC session authentication (redirect flow).
-		if serviceIns.Auth.IsEnabled() {
+		if authEnabled && !authSkip {
 			switch serviceIns.Auth.Type {
 			case authTypeOAuth2:
 				redirected, err := serviceIns.ValidateOAuth2(ctx)
@@ -514,11 +520,13 @@ func (c *core) build() error {
 		}
 
 		// Validate client authentication before processing request
-		if err := serviceIns.ValidateAuth(ctx.Request); err != nil {
-			c.app.Logger().Warnf("authentication failed for host: %s, path: %s: %s", hostname, path, err)
-			setUnauthorizedChallenge(ctx, serviceIns)
-			c.writeErrorPage(ctx, http.StatusUnauthorized, secProf, pageDetail)
-			return false, true, nil
+		if !authSkip {
+			if err := serviceIns.ValidateAuth(ctx.Request); err != nil {
+				c.app.Logger().Warnf("authentication failed for host: %s, path: %s: %s", hostname, path, err)
+				setUnauthorizedChallenge(ctx, serviceIns)
+				c.writeErrorPage(ctx, http.StatusUnauthorized, secProf, pageDetail)
+				return false, true, nil
+			}
 		}
 
 		if err := serviceIns.Validate(); err != nil {
@@ -590,6 +598,7 @@ func (c *core) build() error {
 					hitDur := time.Since(proxyStart)
 					c.logAccess(ctx, hostname, serviceIns.Target(), method, path, ctx.Request.Proto, code, hitDur, accessLogMeta{
 						IPAllowBypass:          ipAllowBypass,
+						AuthSkip:               authSkip,
 						CacheHit:               true,
 						UpstreamStatus:         code,
 						UpstreamResponseLength: ulen,
@@ -687,6 +696,7 @@ func (c *core) build() error {
 			upstreamDuration := time.Since(proxyStart)
 			c.logAccess(ctx, hostname, serviceIns.Target(), method, path, ctx.Request.Proto, res.StatusCode, upstreamDuration, accessLogMeta{
 				IPAllowBypass:          ipAllowBypass,
+				AuthSkip:               authSkip,
 				UpstreamStatus:         res.StatusCode,
 				UpstreamResponseLength: res.ContentLength,
 				UpstreamResponseTime:   upstreamDuration,
