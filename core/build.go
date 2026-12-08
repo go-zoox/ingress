@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -490,6 +491,14 @@ func (c *core) build() error {
 			case authTypeOAuth2:
 				redirected, err := serviceIns.ValidateOAuth2(ctx)
 				if err != nil {
+					// The OAuth2 loop breaker deliberately stops redirecting: answer
+					// with a 401 page instead of letting the browser bounce forever.
+					var loopErr *service.OAuth2LoopBreakerError
+					if errors.As(err, &loopErr) {
+						ctx.SetHeader(service.OAuth2AuthLoopHeader, "1")
+						c.writeOAuth2LoopBreakerPage(ctx, secProf, pageDetail, loopErr)
+						return false, true, nil
+					}
 					c.app.Logger().Warnf("oauth2 authentication failed for host: %s: %s", hostname, err)
 					setUnauthorizedChallenge(ctx, serviceIns)
 					c.writeErrorPage(ctx, http.StatusUnauthorized, secProf, pageDetail)
@@ -507,6 +516,12 @@ func (c *core) build() error {
 				if strings.TrimSpace(serviceIns.Auth.OIDC.Provider) != "" {
 					redirected, err := serviceIns.ValidateOIDCSession(ctx)
 					if err != nil {
+						var loopErr *service.OAuth2LoopBreakerError
+						if errors.As(err, &loopErr) {
+							ctx.SetHeader(service.OAuth2AuthLoopHeader, "1")
+							c.writeOAuth2LoopBreakerPage(ctx, secProf, pageDetail, loopErr)
+							return false, true, nil
+						}
 						c.app.Logger().Warnf("oidc authentication failed for host: %s: %s", hostname, err)
 						setUnauthorizedChallenge(ctx, serviceIns)
 						c.writeErrorPage(ctx, http.StatusUnauthorized, secProf, pageDetail)

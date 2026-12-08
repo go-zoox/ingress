@@ -518,6 +518,89 @@ With **path-level auth** (`paths[].backend.service.auth`), the callback path
 path rule; otherwise the callback is proxied upstream instead of being handled by
 ingress. Use host-level auth, or add a path rule for the callback path.
 
+#### SSO 授权循环熔断与排障
+
+A failed OAuth2 login can turn into an **infinite browser redirect loop**: the
+browser keeps bouncing `GET <console>/` → provider `/authorize` → `<console>/oauth2/callback`
+→ `/` without the callback ever being handled, so every iteration issues a fresh
+authorization request. This happened in production for 42 hours (≈49 authorize
+calls/minute for one browser, 0 handled callbacks) and produced thousands of
+unused authorization codes. Any cause of a lost callback can trigger it — an
+oversized session cookie dropped by the browser, replicas with different
+`secret_key`, a gateway/route that swallows the callback path, an extension
+interrupting navigation, etc.
+
+Ingress therefore counts unauthenticated login redirects **per browser session**
+and trips a circuit breaker:
+
+```yaml
+auth:
+  type: oauth2
+  oauth2:
+    provider: doreamon
+    client_id: ...
+    client_secret: ...
+    loop_breaker:
+      enabled: true        # default true
+      max_redirects: 3     # default 3 redirects per window
+      window_seconds: 60   # default 60
+```
+
+- The counter lives in the gateway session cookie (`ingress_oauth2_bounce`,
+  `{count, first_ts}`); it is tiny and is cleared on a successful callback, on an
+  already-authenticated session, and on logout.
+- Every unauthenticated redirect entry point counts: protected pages, intercepted
+  static assets, the `/?_ingress_oauth2_retry=1` self-heal retry, and the next
+  round after the callback. The breaker is evaluated **before** the `r1.` one-shot
+  retry, so the retry path cannot be used to escape it (the retry only helps when
+  the callback *is* handled, which is exactly the case that never happens in a
+  loop).
+- Once `max_redirects` redirects happened within the window, the next request is
+  answered with **401** and the response header **`X-Ingress-Auth-Loop: 1`**
+  instead of another 302. The error page says the SSO session could not be
+  established because the OAuth2 authorization loop was broken, and tells the user
+  to clear this site's cookies and retry or contact the administrator. The page
+  uses the normal `error_pages` mechanism (`error_pages.<status>` overrides and
+  `expose_details` still apply).
+- A normal login redirects at most once; the default 3 redirects per 60s leaves
+  headroom for a manual retry/refresh and never trips for a working login.
+- Set `loop_breaker.enabled: false` to disable the breaker, or raise
+  `max_redirects` if a deployment legitimately redirects more than twice.
+
+The OAuth2 flow table (`state → original URL`) is also moved out of the session
+cookie into its own small cookie, `ingress_oauth2_flow` (HttpOnly,
+`SameSite=Lax`, `Secure` only on https, 300s, max 8 flows / 1536B). This keeps the
+session cookie from growing with concurrent logins (a common reason for the
+browser to drop it and start the loop). Old in-flight flows stored in the session
+are still read during a rolling upgrade. The session cookie payload is estimated
+before writing; above `auth.oauth2.cookies.max_bytes` (default `3584`) the flow
+list is trimmed to the newest one and the user profile to `id`/`username`:
+
+```yaml
+auth:
+  oauth2:
+    cookies:
+      flow_cookie: true   # default true; false = legacy session storage
+      max_bytes: 3584     # default 3584
+```
+
+**Troubleshooting a suspected loop:**
+
+1. Check the metrics overview `GET /api/v1/metrics/overview` → `auth_oauth2`:
+   `oauth2_authorize_redirect_total` rising while `oauth2_callback_ok_total`
+   stays flat (and `oauth2_loop_breaker_total` > 0) is the signature of a loop.
+2. Grep the ingress log for `auth.oauth2.metric` (for example
+   `name=oauth2_loop_breaker_total`, `name=oauth2_session_trimmed_total`) — each
+   line is a structured counter event.
+3. A response with `X-Ingress-Auth-Loop: 1` means the breaker already stopped
+   redirecting for that browser. Clear the site cookies; if it keeps happening,
+   check `secret_key` consistency across replicas, the callback path routing
+   (path-level auth must still handle `/oauth2/callback`), and whether the
+   provider is silently rejecting the callback.
+4. `oauth2_callback_state_miss_total` growing means callbacks arrive without a
+   matching flow (dropped/foreign session cookie). `oauth2_exchange_failure_total`
+   growing means the token/user exchange itself fails — a provider-side problem.
+
 ## OIDC Authentication
 
 OpenID Connect (OIDC) authentication extends OAuth2 with identity verification.

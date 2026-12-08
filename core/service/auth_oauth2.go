@@ -118,11 +118,20 @@ func (s *Service) ValidateOAuth2(ctx *zoox.Context) (redirected bool, err error)
 
 	// 2. Does the user already have a valid session?
 	if ctx.Session().Get(sessOAuth2User) != "" {
-		// Session exists — user is authenticated.
+		// Session exists — user is authenticated. A bounce counter left over from
+		// an abandoned login must not follow the user around.
+		clearOAuth2LoopBreaker(ctx)
 		return false, nil
 	}
 
-	// 3. No session — redirect to the identity provider.
+	// 3. No session — bound repeated redirects before building another one.
+	// The breaker runs before any provider work (and before the stale-state retry
+	// marker can be set) so a retry cannot be consumed as yet another loop turn.
+	if err := s.checkOAuth2LoopBreaker(ctx, &cfg); err != nil {
+		return false, err
+	}
+
+	// 4. No session — redirect to the identity provider.
 	client, err := s.newOAuth2Client(ctx, &cfg)
 	if err != nil {
 		return false, fmt.Errorf("failed to create oauth2 client: %w", err)
@@ -143,8 +152,9 @@ func (s *Service) ValidateOAuth2(ctx *zoox.Context) (redirected bool, err error)
 		state = oauth2RetryStatePrefix + state
 		originalURL = "/"
 	}
-	saveOAuth2Flow(ctx, state, originalURL)
+	saveOAuth2FlowFor(ctx, &cfg, state, originalURL)
 
+	recordOAuth2AuthorizeRedirect()
 	client.Authorize(state, func(loginURL string) {
 		ctx.RedirectTemporary(loginURL)
 	})
@@ -185,6 +195,7 @@ func (s *Service) handleOAuth2Callback(ctx *zoox.Context, cfg *OAuth2Auth) (redi
 	// Create the OAuth2 client and exchange the code.
 	client, clientErr := s.newOAuth2Client(ctx, cfg)
 	if clientErr != nil {
+		recordOAuth2ExchangeFailure()
 		return false, fmt.Errorf("oauth2 callback: %w", clientErr)
 	}
 
@@ -202,12 +213,15 @@ func (s *Service) handleOAuth2Callback(ctx *zoox.Context, cfg *OAuth2Auth) (redi
 	// happens inside the Callback closure.
 	client.Callback(code, state, func(user *gozooxoauth2.User, _ *gozooxoauth2.Token, cbErr error) {
 		if cbErr != nil {
+			recordOAuth2ExchangeFailure()
 			err = fmt.Errorf("oauth2 callback exchange failed: %w", cbErr)
 			return
 		}
 
 		// Redirect back to the original URL for THIS login flow.
-		ctx.RedirectTemporary(completeOAuth2Login(ctx, state, flowRedirect, user))
+		redirectURL := completeOAuth2Login(ctx, state, flowRedirect, user)
+		enforceOAuth2SessionCookieBudget(ctx, cfg)
+		ctx.RedirectTemporary(redirectURL)
 		redirected = true
 	})
 	return
@@ -229,9 +243,12 @@ func completeOAuth2Login(ctx *zoox.Context, state, flowRedirect string, user *go
 	if ctx.Session().Get(sessOAuth2Token) != "" {
 		ctx.Session().Del(sessOAuth2Token)
 	}
+	clearOAuth2LoopBreaker(ctx)
 	if hasOAuth2RetryCookie(ctx) {
 		clearOAuth2RetryCookie(ctx)
 	}
+
+	recordOAuth2CallbackOK()
 
 	if flowRedirect == "" {
 		return "/"
@@ -267,6 +284,10 @@ func (s *Service) recoverOAuth2StaleState(ctx *zoox.Context, state string) (redi
 	// some reverse proxies — reject). Safe here: a gateway session holds OAuth2
 	// login state only and the user is not authenticated on this branch.
 	deleteOAuth2SessionCookie(ctx)
+	// The flow state lived in its own cookie after the upgrade; it is just as
+	// unusable as the session when the state does not resolve.
+	clearOAuth2FlowCookie(ctx)
+	recordOAuth2CallbackStateMiss()
 
 	if strings.HasPrefix(state, oauth2RetryStatePrefix) || hasOAuth2RetryCookie(ctx) {
 		// The automatic retry failed too: stop instead of looping between
@@ -340,9 +361,49 @@ func saveOAuth2Flow(ctx *zoox.Context, state, redirectURL string) {
 	}
 }
 
+// saveOAuth2FlowFor records an in-flight login honoring auth.oauth2.cookies.
+// flow_cookie: when enabled (default) the flow table is written to its own small
+// cookie and removed from the session, so the session cookie cannot grow with
+// the number of in-flight logins.
+func saveOAuth2FlowFor(ctx *zoox.Context, cfg *OAuth2Auth, state, redirectURL string) {
+	if !oauth2FlowCookieEnabled(cfg) {
+		saveOAuth2Flow(ctx, state, redirectURL)
+		enforceOAuth2SessionCookieBudget(ctx, cfg)
+		return
+	}
+
+	flows, _ := readOAuth2FlowsFromCookieOrSession(ctx, cfg)
+	flows = append(flows, oauth2Flow{State: state, Redirect: clampOAuth2FlowRedirect(redirectURL)})
+	flows = pruneOAuth2FlowCookie(flows)
+	writeOAuth2FlowCookie(ctx, flows)
+	// The flow cookie holds the entries now; the session copy (and any other
+	// OAuth2 state) must still fit the session budget.
+	enforceOAuth2SessionCookieBudget(ctx, cfg)
+
+	// The session copy is legacy now; drop it so pre-upgrade oversized sessions
+	// shrink on the next login (in-flight flows are still readable from the
+	// flow cookie set above).
+	if ctx.Session().Get(sessOAuth2Flows) != "" {
+		ctx.Session().Del(sessOAuth2Flows)
+	}
+	if ctx.Session().Get(sessOAuth2State) != "" {
+		ctx.Session().Del(sessOAuth2State)
+	}
+	if ctx.Session().Get(sessOAuth2Redirect) != "" {
+		ctx.Session().Del(sessOAuth2Redirect)
+	}
+}
+
 // lookupOAuth2Flow returns the post-login redirect URL for an in-flight state
 // without consuming it.
 func lookupOAuth2Flow(ctx *zoox.Context, state string) (redirectURL string, ok bool) {
+	// The flow cookie is authoritative when present; the session map is the
+	// fallback for flows started by an older version (rolling upgrade).
+	for _, flow := range readOAuth2FlowCookie(ctx) {
+		if flow.State == state {
+			return flow.Redirect, true
+		}
+	}
 	for _, flow := range readOAuth2Flows(ctx) {
 		if flow.State == state {
 			return flow.Redirect, true
@@ -364,14 +425,14 @@ func takeOAuth2Flow(ctx *zoox.Context, state string) (redirectURL string, ok boo
 		return "", false
 	}
 
-	flows := readOAuth2Flows(ctx)
-	remaining := flows[:0]
-	for _, flow := range flows {
-		if flow.State != state {
-			remaining = append(remaining, flow)
-		}
+	if cookieFlows := readOAuth2FlowCookie(ctx); len(cookieFlows) > 0 {
+		writeOAuth2FlowCookie(ctx, removeOAuth2Flow(cookieFlows, state))
 	}
-	writeOAuth2Flows(ctx, remaining)
+
+	flows := readOAuth2Flows(ctx)
+	if len(flows) > 0 {
+		writeOAuth2Flows(ctx, removeOAuth2Flow(flows, state))
+	}
 
 	if ctx.Session().Get(sessOAuth2State) == state {
 		ctx.Session().Del(sessOAuth2State)

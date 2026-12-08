@@ -140,6 +140,37 @@ type OAuth2Auth struct {
 	RedirectURL  string        `config:"redirect_url"`
 	Scopes       []string      `config:"scopes"`
 	Connect      OAuth2Connect `config:"connect"`
+	// LoopBreaker stops an endless OAuth2 authorize redirect loop (see docs/guide/authentication.md).
+	LoopBreaker OAuth2LoopBreaker `config:"loop_breaker"`
+	// Cookies controls the OAuth2 client-side cookie footprint (flow state and
+	// the total session cookie size).
+	Cookies OAuth2Cookies `config:"cookies"`
+}
+
+// OAuth2LoopBreaker bounds repeated "redirect to the identity provider" cycles
+// for one browser session. A session that keeps being redirected without ever
+// completing a callback (cookie dropped, replicas with mismatched secret_key,
+// callback swallowed upstream, extension aborting navigations) is answered with
+// a 401 error page instead of looping forever.
+type OAuth2LoopBreaker struct {
+	// Enabled toggles the breaker. nil (unset) means enabled.
+	Enabled *bool `config:"enabled"`
+	// MaxRedirects is the number of authorize redirects allowed per window.
+	// The next request in the same window is answered with 401. Default 3.
+	MaxRedirects int `config:"max_redirects,default=3"`
+	// WindowSeconds is the sliding window length in seconds. Default 60.
+	WindowSeconds int `config:"window_seconds,default=60"`
+}
+
+// OAuth2Cookies controls how much OAuth2 state is kept in browser cookies.
+type OAuth2Cookies struct {
+	// FlowCookie stores the state -> originalURL map in its own small cookie
+	// ("ingress_oauth2_flow") instead of the shared session cookie. nil (unset)
+	// means enabled; the legacy session flow map is still read as a fallback.
+	FlowCookie *bool `config:"flow_cookie"`
+	// MaxBytes is the session cookie budget (name + value) above which the OAuth2
+	// session payload is trimmed. Default 3584, safe under the ~4096 browser limit.
+	MaxBytes int `config:"max_bytes,default=3584"`
 }
 
 type OAuth2Connect struct {
