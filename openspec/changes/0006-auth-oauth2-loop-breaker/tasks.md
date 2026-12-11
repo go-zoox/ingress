@@ -38,10 +38,13 @@
 
 ## 5. 发布
 
-- [ ] `version.go` → `1.26.1`
-- [ ] conventional commit（`feat(auth): 熔断 OAuth2 授权重定向循环，发布 v1.26.1`）
-- [ ] push master；`git tag -a v1.26.1` 并 push，触发 goreleaser
-- [ ] `git ls-remote --tags origin v1.26.1` 可见；GitHub Actions release workflow 已触发
+- [x] `version.go` → `1.26.1`
+- [x] conventional commit（`feat(auth): 熔断 OAuth2 授权重定向循环，发布 v1.26.1`，`3fcba12`）
+- [x] push master；`git tag -a v1.26.1`（tag 对象 `90031ff`）并 push，触发 goreleaser
+- [x] `git ls-remote --tags origin v1.26.1` 可见；GitHub Actions release / Release Docker Image / Deploy Docs
+  workflow 均已触发（2026-12-08T06:29Z）
+
+> 注：v1.26.1 已发布；随后因线上误报/死页问题，由 `0007-auth-oauth2-loop-recovery` 重设计并取代。
 
 ## 验证记录
 
