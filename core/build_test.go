@@ -1965,58 +1965,44 @@ func TestBuild_OAuth2_NoSession_RedirectsToProvider(t *testing.T) {
 	}
 }
 
-func TestBuild_OAuth2_Callback_MissingCode_ReturnsError(t *testing.T) {
-	cfg := buildOAuth2Config("oauth2.example.com", "github")
+func TestBuild_OAuth2_Callback_StateMismatch_RestartsThenStops(t *testing.T) {
+	ins := newOAuth2LoopTestCore(t, 1)
+	target := "http://oauth2.example.com/oauth2/callback?code=abc123&state=badstate"
 
-	c, err := New("test-version", cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ins := c.(*core)
-	if err := ins.build(); err != nil {
-		t.Fatalf("build: %v", err)
-	}
-
-	// Hit callback path without code — should fail.
-	req := httptest.NewRequest(http.MethodGet, "http://oauth2.example.com/oauth2/callback", nil)
-	rec := httptest.NewRecorder()
-	ins.app.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for callback without code, got %d", rec.Code)
-	}
-}
-
-func TestBuild_OAuth2_Callback_StateMismatch_SelfHealsThenFails(t *testing.T) {
-	cfg := buildOAuth2Config("oauth2.example.com", "github")
-
-	c, err := New("test-version", cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ins := c.(*core)
-	if err := ins.build(); err != nil {
-		t.Fatalf("build: %v", err)
-	}
-
-	// First stale-state callback: clear the unusable session and restart the login
+	// 1st stale-state callback: clear the unusable cookie and restart the login
 	// flow instead of returning a 401 that used to require an ingress restart.
-	req := httptest.NewRequest(http.MethodGet, "http://oauth2.example.com/oauth2/callback?code=abc123&state=badstate", nil)
+	var cookies []*http.Cookie
 	rec := httptest.NewRecorder()
-	ins.app.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?_ingress_oauth2_retry=1" {
-		t.Fatalf("expected 302 to the bounded retry URL, got %d %q", rec.Code, rec.Header().Get("Location"))
+	ins.app.ServeHTTP(rec, browserNavigation(target, cookies))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected a restart redirect to the provider, got %d", rec.Code)
 	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "authorize") || !strings.Contains(loc, "state=") {
+		t.Fatalf("expected the provider authorize URL, got %q", loc)
+	}
+	cookies = mergeSetCookies(cookies, rec.Result().Cookies()...)
 
-	// Second attempt in a row (state marked by the retry): answer 401 instead of looping.
-	req = httptest.NewRequest(http.MethodGet,
-		"http://oauth2.example.com/oauth2/callback?code=abc123&state="+url.QueryEscape("r1.badstate"), nil)
+	// 2nd failure within the window: one automatic recovery (redirect back to the
+	// page), not a page and not another silent round.
 	rec = httptest.NewRecorder()
-	ins.app.ServeHTTP(rec, req)
+	ins.app.ServeHTTP(rec, browserNavigation(target, cookies))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected a recovery redirect, got %d", rec.Code)
+	}
+	if rec.Header().Get("X-Ingress-Auth-Recover") != "1" {
+		t.Fatalf("expected X-Ingress-Auth-Recover: 1, got %q", rec.Header().Get("X-Ingress-Auth-Recover"))
+	}
+	cookies = mergeSetCookies(cookies, rec.Result().Cookies()...)
 
+	// 3rd failure after the recovery: the retry failed too, so answer the page
+	// instead of redirecting forever.
+	rec = httptest.NewRecorder()
+	ins.app.ServeHTTP(rec, browserNavigation(target, cookies))
 	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for a repeated state mismatch, got %d", rec.Code)
+		t.Fatalf("expected 401 after the failed recovery, got %d", rec.Code)
+	}
+	if rec.Header().Get("X-Ingress-Auth-Loop") != "1" {
+		t.Fatalf("expected X-Ingress-Auth-Loop: 1, got %q", rec.Header().Get("X-Ingress-Auth-Loop"))
 	}
 }
 
@@ -2340,26 +2326,33 @@ func TestBuild_OAuth2_CustomRedirectURLCallback(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 
+	beforeStateMiss := service.GetOAuth2Metrics().CallbackStateMissTotal
 	req := httptest.NewRequest(http.MethodGet,
 		"http://oauth2.example.com/login/doreamon/callback?code=abc123&state=deadbeef", nil)
 	rec := httptest.NewRecorder()
 	ins.app.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?_ingress_oauth2_retry=1" {
-		t.Fatalf("expected the custom callback path to be handled (302 to the retry URL), got %d %q",
-			rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected a restart redirect to the provider, got %d", rec.Code)
 	}
-	if strings.Contains(rec.Header().Get("Location"), "login.zcorky.com") {
-		t.Fatal("custom callback path was treated as a protected page and bounced to /authorize")
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "/v2/authorize") || !strings.Contains(loc, "state=") {
+		t.Fatalf("expected the custom callback to restart the login, got %q", loc)
+	}
+	if service.GetOAuth2Metrics().CallbackStateMissTotal != beforeStateMiss+1 {
+		t.Fatal("custom callback path must be handled as a callback, not as a protected page")
 	}
 
-	// The same path without code/state is still the callback (and fails), it must
-	// not be proxied to the upstream.
+	// The same path without code/state is still the callback: it restarts the
+	// login too and must never be proxied to the upstream.
+	beforeIncomplete := service.GetOAuth2Metrics().CallbackIncompleteTotal
 	req = httptest.NewRequest(http.MethodGet, "http://oauth2.example.com/login/doreamon/callback", nil)
 	rec = httptest.NewRecorder()
 	ins.app.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for a callback without code/state, got %d", rec.Code)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected a restart redirect for a callback without code/state, got %d", rec.Code)
+	}
+	if service.GetOAuth2Metrics().CallbackIncompleteTotal != beforeIncomplete+1 {
+		t.Fatal("callback without code/state must be handled as an incomplete callback")
 	}
 }
 
@@ -2417,7 +2410,7 @@ func findSessionCookie(rec *httptest.ResponseRecorder) *http.Cookie {
 
 // startOAuth2Login performs the unauthenticated request and returns the CSRF state
 // plus the session cookie carrying the in-flight flow.
-func startOAuth2Login(t *testing.T, ins *core) (string, *http.Cookie) {
+func startOAuth2Login(t *testing.T, ins *core) (string, []*http.Cookie) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	ins.app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://oauth2.example.com/protected?tab=1", nil))
@@ -2432,17 +2425,22 @@ func startOAuth2Login(t *testing.T, ins *core) (string, *http.Cookie) {
 	if state == "" {
 		t.Fatal("expected a CSRF state in the provider URL")
 	}
-	cookie := findSessionCookie(rec)
-	if cookie == nil {
-		t.Fatal("expected a session cookie with the in-flight flow")
+	if cookies := oauth2LoginCookies(rec); len(cookies) == 0 {
+		t.Fatal("expected login cookies carrying the in-flight flow")
 	}
-	return state, cookie
+	return state, oauth2LoginCookies(rec)
 }
 
-func serveOAuth2Callback(ins *core, callbackPath, state string, cookie *http.Cookie) *httptest.ResponseRecorder {
+// oauth2LoginCookies returns every cookie written by the login redirect (session
+// + flow cookies); a browser sends all of them back on the callback.
+func oauth2LoginCookies(rec *httptest.ResponseRecorder) []*http.Cookie {
+	return rec.Result().Cookies()
+}
+
+func serveOAuth2Callback(ins *core, callbackPath, state string, cookies []*http.Cookie) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet,
 		"http://oauth2.example.com"+callbackPath+"?code=fake-code&state="+url.QueryEscape(state), nil)
-	if cookie != nil {
+	for _, cookie := range cookies {
 		req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
 	}
 	rec := httptest.NewRecorder()
@@ -2479,17 +2477,17 @@ func TestBuild_OAuth2_Callback_Success(t *testing.T) {
 	ins := newOAuth2TestCore(t)
 
 	// 1. Protected page -> redirect to provider with a CSRF state.
-	state, sessionCookie := startOAuth2Login(t, ins)
+	state, loginCookies := startOAuth2Login(t, ins)
 
 	// 2. Callback with the code -> token exchange (faked) -> redirect back.
-	rec := serveOAuth2Callback(ins, "/oauth2/callback", state, sessionCookie)
+	rec := serveOAuth2Callback(ins, "/oauth2/callback", state, loginCookies)
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expected 302 after a successful login, got %d", rec.Code)
 	}
 	if loc := rec.Header().Get("Location"); !strings.HasSuffix(loc, "/protected?tab=1") {
 		t.Fatalf("expected redirect back to the original URL, got %q", loc)
 	}
-	sessionCookie = findSessionCookie(rec)
+	sessionCookie := findSessionCookie(rec)
 	if sessionCookie == nil {
 		t.Fatal("expected the authenticated session cookie to be written")
 	}
@@ -2517,11 +2515,11 @@ func TestBuild_OAuth2_Callback_ExchangeFailureRetryable(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = orig })
 
 	ins := newOAuth2TestCore(t)
-	state, sessionCookie := startOAuth2Login(t, ins)
+	state, loginCookies := startOAuth2Login(t, ins)
 
 	// First attempt: the provider token endpoint is unreachable -> 401, flow survives
 	// (the browser keeps the cookie from the login redirect, nothing is consumed).
-	rec := serveOAuth2Callback(ins, "/oauth2/callback", state, sessionCookie)
+	rec := serveOAuth2Callback(ins, "/oauth2/callback", state, loginCookies)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when the exchange fails, got %d", rec.Code)
 	}
@@ -2529,7 +2527,7 @@ func TestBuild_OAuth2_Callback_ExchangeFailureRetryable(t *testing.T) {
 	// (if the failed attempt had consumed the state, this would be a stale-state
 	// self-heal redirect instead of the original URL).
 	fake.tokenErr = nil
-	rec = serveOAuth2Callback(ins, "/oauth2/callback", state, sessionCookie)
+	rec = serveOAuth2Callback(ins, "/oauth2/callback", state, loginCookies)
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expected the reloaded callback to succeed, got %d", rec.Code)
 	}
@@ -2550,9 +2548,9 @@ func TestBuild_OAuth2_Callback_ProviderErrorJSON_NoPanic(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = orig })
 
 	ins := newOAuth2TestCore(t)
-	state, sessionCookie := startOAuth2Login(t, ins)
+	state, loginCookies := startOAuth2Login(t, ins)
 
-	rec := serveOAuth2Callback(ins, "/oauth2/callback", state, sessionCookie)
+	rec := serveOAuth2Callback(ins, "/oauth2/callback", state, loginCookies)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for a provider error payload, got %d", rec.Code)
 	}
@@ -2593,14 +2591,13 @@ func TestBuild_OAuth2_CustomRedirectURLCallback_Success(t *testing.T) {
 		t.Fatalf("expected the custom redirect_uri, got %q", got)
 	}
 	state := loginURL.Query().Get("state")
-	cookie := findSessionCookie(rec)
-	if state == "" || cookie == nil {
-		t.Fatal("expected state and session cookie from the login redirect")
+	cookies := oauth2LoginCookies(rec)
+	if state == "" || len(cookies) == 0 {
+		t.Fatal("expected state and login cookies from the redirect")
 	}
 
 	// 2. Provider calls the custom callback path -> login completes.
-	rec = serveOAuth2Callback(ins, "/login/doreamon/callback", state,
-		&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+	rec = serveOAuth2Callback(ins, "/login/doreamon/callback", state, cookies)
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expected the custom callback to complete the login, got %d", rec.Code)
 	}

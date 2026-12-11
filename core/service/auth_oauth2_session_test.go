@@ -2,10 +2,10 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -88,6 +88,11 @@ func serveOAuth2(t *testing.T, svc *Service, method, target string, cookies ...*
 	})
 
 	req := httptest.NewRequest(method, target, nil)
+	// Act like a browser navigation: the loop breaker only counts top-level
+	// navigations (subresource/API requests must never consume its budget).
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
@@ -113,10 +118,12 @@ func doreamonTestService(redirectURL string) *Service {
 // TestValidateOAuth2_CustomRedirectURLCallbackIsNotAProtectedPage reproduces the
 // reported login loop: with a custom redirect_url whose path was not recognized as
 // the callback, the callback request was treated as an unauthenticated page and
-// redirected to /authorize again.
+// redirected to /authorize again. The callback must be handled as a callback (a
+// stale state restarts the login) instead of being counted as a protected page.
 func TestValidateOAuth2_CustomRedirectURLCallbackIsNotAProtectedPage(t *testing.T) {
 	svc := doreamonTestService("https://idp-office-dsh.ys.zcorky.com/login/doreamon/callback")
 
+	beforeStateMiss := GetOAuth2Metrics().CallbackStateMissTotal
 	rec, err := serveOAuth2(t, svc, http.MethodGet,
 		"https://idp-office-dsh.ys.zcorky.com/login/doreamon/callback?code=abc123&state=deadbeefdeadbeefdeadbeefdeadbeef")
 	if err != nil {
@@ -126,11 +133,11 @@ func TestValidateOAuth2_CustomRedirectURLCallbackIsNotAProtectedPage(t *testing.
 		t.Fatalf("expected 302, got %d", rec.Code)
 	}
 	location := rec.Header().Get("Location")
-	if strings.Contains(location, "login.zcorky.com/authorize") {
-		t.Fatalf("callback was treated as a protected page and bounced to /authorize (login loop): %s", location)
+	if !strings.Contains(location, "/v2/authorize") || !strings.Contains(location, "state=") {
+		t.Fatalf("expected the stale callback to restart the login, got %q", location)
 	}
-	if location != "/?"+oauth2RetryQueryParam+"=1" {
-		t.Fatalf("expected stale-state recovery redirect to the retry URL, got %q", location)
+	if GetOAuth2Metrics().CallbackStateMissTotal != beforeStateMiss+1 {
+		t.Fatal("the callback with code+state must be handled as a callback (state miss), not as a protected page")
 	}
 }
 
@@ -154,112 +161,102 @@ func TestValidateOAuth2_ProtectedPageStillRedirectsToProvider(t *testing.T) {
 	}
 }
 
-// TestValidateOAuth2_StaleStateSelfHealsOnce verifies a callback with an unknown
-// CSRF state compacts the stale session and restarts the login (with a retry
-// marker that does not depend on cookies) instead of returning a 401 that only an
-// ingress restart could clear.
-func TestValidateOAuth2_StaleStateSelfHealsOnce(t *testing.T) {
+// TestValidateOAuth2_StaleStateRestartsLogin verifies a callback with an unknown
+// CSRF state restarts the login instead of returning a 401 error page, and that the
+// stale gateway session cookie is deleted so the fresh flow can persist.
+func TestValidateOAuth2_StaleStateRestartsLogin(t *testing.T) {
 	svc := doreamonTestService("")
 
+	beforeStateMiss := GetOAuth2Metrics().CallbackStateMissTotal
 	rec, err := serveOAuth2(t, svc, http.MethodGet,
 		"https://example.com/oauth2/callback?code=abc123&state=deadbeefdeadbeefdeadbeefdeadbeef")
 	if err != nil {
-		t.Fatalf("expected self-heal redirect, got error: %v", err)
+		t.Fatalf("expected a login restart, got error: %v", err)
 	}
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expected 302, got %d", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/?"+oauth2RetryQueryParam+"=1" {
-		t.Fatalf("expected redirect to the bounded retry URL, got %q", loc)
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "/v2/authorize") || !strings.Contains(loc, "state=") {
+		t.Fatalf("expected a restart to the provider authorize URL, got %q", loc)
 	}
-	if !hasRetryCookieForTest(rec) {
-		t.Fatal("expected the short-lived retry marker cookie to be set")
+	if got := GetOAuth2Metrics().CallbackStateMissTotal; got != beforeStateMiss+1 {
+		t.Fatalf("expected oauth2_callback_state_miss_total to increment, got %d", got)
+	}
+	if c := findCookieForTest(rec, "gsession"); c == nil || c.MaxAge >= 0 {
+		t.Fatalf("expected the stale gateway session cookie to be deleted, got %+v", c)
 	}
 }
 
-// TestValidateOAuth2_StaleStateCookieMarkerBoundsRetry verifies the recovery bound
-// also works when the retry query parameter is lost in a redirect chain: the
-// short-lived marker cookie alone forces a 401 on the next stale callback.
-func TestValidateOAuth2_StaleStateCookieMarkerBoundsRetry(t *testing.T) {
+// TestValidateOAuth2_CallbackWithoutCodeRestartsLogin reproduces the reported
+// dead-end: a browser landing on /oauth2/callback without code/state (the provider
+// bounced it back, the user reloaded the callback URL, or the navigation carried no
+// query) used to get a 401 page. It must restart the login instead.
+func TestValidateOAuth2_CallbackWithoutCodeRestartsLogin(t *testing.T) {
 	svc := doreamonTestService("")
 
-	_, err := serveOAuth2(t, svc, http.MethodGet,
-		"https://example.com/oauth2/callback?code=abc123&state=deadbeefdeadbeefdeadbeefdeadbeef",
-		&http.Cookie{Name: oauth2RetryCookie, Value: "1"})
-	if err == nil || !strings.Contains(err.Error(), "state mismatch") {
-		t.Fatalf("expected a bounded state-mismatch error, got %v", err)
-	}
-}
-
-func hasRetryCookieForTest(rec *httptest.ResponseRecorder) bool {
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == oauth2RetryCookie && c.Value != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// TestValidateOAuth2_StaleStateRetryIsBounded verifies the retry marker encoded in
-// the CSRF state prevents an infinite /authorize <-> /callback loop, including for
-// clients that drop every cookie (the marker travels in the URL/state, not a cookie).
-func TestValidateOAuth2_StaleStateRetryIsBounded(t *testing.T) {
-	svc := doreamonTestService("")
-
-	rec, err := serveOAuth2(t, svc, http.MethodGet,
-		"https://example.com/oauth2/callback?code=abc123&state="+url.QueryEscape(oauth2RetryStatePrefix+"deadbeefdeadbeefdeadbeefdeadbeef"))
-	if err == nil {
-		t.Fatalf("expected a state-mismatch error on the automatic retry, got redirect %q", rec.Header().Get("Location"))
-	}
-	if !strings.Contains(err.Error(), "state mismatch") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", rec.Code)
-	}
-}
-
-// TestValidateOAuth2_RetryFlowMarksNextState verifies the retry URL parameter is
-// turned into a marked CSRF state and does not leak into the post-login redirect.
-func TestValidateOAuth2_RetryFlowMarksNextState(t *testing.T) {
-	app := zoox.New()
-	app.Config.SecretKey = "test-secret"
-	svc := doreamonTestService("")
-
-	var location string
-	app.Use(func(ctx *zoox.Context) {
-		redirected, err := svc.ValidateOAuth2(ctx)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !redirected {
-			t.Fatal("expected a redirect to the provider")
-		}
-		location = ctx.Writer.Header().Get("Location")
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "https://example.com/?"+oauth2RetryQueryParam+"=1", nil)
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, req)
-
-	loginURL, err := url.Parse(location)
+	before := GetOAuth2Metrics().CallbackIncompleteTotal
+	rec, err := serveOAuth2(t, svc, http.MethodGet, "https://example.com/oauth2/callback")
 	if err != nil {
-		t.Fatalf("parse provider URL: %v", err)
+		t.Fatalf("expected a login restart, got error: %v", err)
 	}
-	if !strings.HasPrefix(loginURL.Query().Get("state"), oauth2RetryStatePrefix) {
-		t.Fatalf("expected a retry-marked state, got %q", loginURL.Query().Get("state"))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 to the provider, got %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "/v2/authorize") || !strings.Contains(loc, "state=") {
+		t.Fatalf("expected a restart to the provider authorize URL, got %q", loc)
+	}
+	if got := GetOAuth2Metrics().CallbackIncompleteTotal; got != before+1 {
+		t.Fatalf("expected oauth2_callback_incomplete_total to increment, got %d", got)
 	}
 }
 
-// TestValidateOAuth2_ProviderErrorSurfaced verifies ?error=... callbacks report the
-// provider error instead of a generic "missing code or state".
-func TestValidateOAuth2_ProviderErrorSurfaced(t *testing.T) {
+// TestValidateOAuth2_ProviderErrorRestartsLogin verifies ?error=... callbacks
+// restart the login (with a structured log/metric) instead of showing a 401 page.
+func TestValidateOAuth2_ProviderErrorRestartsLogin(t *testing.T) {
 	svc := doreamonTestService("")
 
-	_, err := serveOAuth2(t, svc, http.MethodGet,
+	before := GetOAuth2Metrics().CallbackIncompleteTotal
+	rec, err := serveOAuth2(t, svc, http.MethodGet,
 		"https://example.com/oauth2/callback?error=access_denied&error_description=user+denied&state=deadbeef")
-	if err == nil || !strings.Contains(err.Error(), "access_denied") || !strings.Contains(err.Error(), "user denied") {
-		t.Fatalf("expected provider error to be surfaced, got %v", err)
+	if err != nil {
+		t.Fatalf("expected a login restart, got error: %v", err)
+	}
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "/v2/authorize") {
+		t.Fatalf("expected a restart to the provider authorize URL, got %q", loc)
+	}
+	if got := GetOAuth2Metrics().CallbackIncompleteTotal; got != before+1 {
+		t.Fatalf("expected oauth2_callback_incomplete_total to increment, got %d", got)
+	}
+}
+
+// TestValidateOAuth2_RepeatedCallbackFailuresAreBounded verifies repeated callback
+// failures cannot loop forever: the first trip recovers once, the next one stops
+// with the loop-breaker error.
+func TestValidateOAuth2_RepeatedCallbackFailuresAreBounded(t *testing.T) {
+	svc := doreamonTestService("")
+	svc.Auth.OAuth2.LoopBreaker.MaxRedirects = 2
+	svc.Auth.OAuth2.LoopBreaker.WindowSeconds = 60
+
+	target := "https://example.com/oauth2/callback?code=abc123&state=deadbeefdeadbeefdeadbeefdeadbeef"
+	var cookies []*http.Cookie
+	for i := 0; i < 2; i++ {
+		rec, err := serveOAuth2(t, svc, http.MethodGet, target, browserCookies(cookies)...)
+		if err != nil {
+			t.Fatalf("failure %d must still restart the login, got error: %v", i+1, err)
+		}
+		if rec.Code != http.StatusFound {
+			t.Fatalf("failure %d: expected 302, got %d", i+1, rec.Code)
+		}
+		cookies = appendUniqueCookies(cookies, rec.Result().Cookies()...)
+	}
+
+	_, err := serveOAuth2(t, svc, http.MethodGet, target, browserCookies(cookies)...)
+	var loopErr *OAuth2LoopBreakerError
+	if !errors.As(err, &loopErr) || !loopErr.Recover {
+		t.Fatalf("expected the third failure to recover or stop, got %v", err)
 	}
 }
 
@@ -605,8 +602,8 @@ func TestOAuth2LegacyOversizedCookieIsRepaired(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("expected 302, got %d", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/?"+oauth2RetryQueryParam+"=1" {
-		t.Fatalf("expected redirect to the retry URL, got %q", loc)
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "/v2/authorize") || !strings.Contains(loc, "state=") {
+		t.Fatalf("expected the stale callback to restart the login at the provider, got %q", loc)
 	}
 	if max := maxSetCookieSize(rec); max > 4096 {
 		t.Fatalf("recovery emitted a %d-byte Set-Cookie header (browsers and proxies reject it)", max)

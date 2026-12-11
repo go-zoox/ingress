@@ -5,38 +5,51 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	coresvc "github.com/go-zoox/ingress/core/service"
 )
 
 // OverviewMetrics is aggregated access-log stats for the admin dashboard.
 type OverviewMetrics struct {
-	Window           string           `json:"window"`
-	Source           string           `json:"source"`
-	Total            int              `json:"total"`
-	RPM              float64          `json:"rpm"`
-	ErrorRate        float64          `json:"error_rate"`
-	P50Ms            float64          `json:"p50_ms"`
-	P95Ms            float64          `json:"p95_ms"`
-	CacheHitRate     float64          `json:"cache_hit_rate"`
-	WAFBlocks        int              `json:"waf_blocks"`
-	StatusCounts     map[string]int   `json:"status_counts"`
+	Window           string               `json:"window"`
+	Source           string               `json:"source"`
+	Total            int                  `json:"total"`
+	RPM              float64              `json:"rpm"`
+	ErrorRate        float64              `json:"error_rate"`
+	P50Ms            float64              `json:"p50_ms"`
+	P95Ms            float64              `json:"p95_ms"`
+	CacheHitRate     float64              `json:"cache_hit_rate"`
+	WAFBlocks        int                  `json:"waf_blocks"`
+	StatusCounts     map[string]int       `json:"status_counts"`
 	Timeline         []TimelineBucket     `json:"timeline"`
 	HostTimeline     []HostTimelineSeries `json:"host_timeline,omitempty"`
 	TopHosts         []NamedCount         `json:"top_hosts"`
-	TopHostsError    []HostErrorStat  `json:"top_hosts_error"`
-	HostTraffic      []HostTrafficStat `json:"host_traffic,omitempty"`
-	TopPaths         []NamedCount     `json:"top_paths"`
-	TopBackends      []BackendStat    `json:"top_backends"`
-	Slowest          []SlowRequest    `json:"slowest"`
-	ErrorSamples     []SlowRequest    `json:"error_samples,omitempty"`
-	LatencyHistogram []LatencyBucket  `json:"latency_histogram"`
-	LatencySLO       []LatencySLOSeg  `json:"latency_slo"`
-	Delta            OverviewDelta    `json:"delta"`
-	ParseSkipped     int              `json:"parse_skipped"`
-	ParseIssueOpen   int              `json:"parse_issue_open"`
-	ParseableInTail  int              `json:"parseable_in_tail"`
-	WindowStale      bool             `json:"window_stale"`
-	RangeFrom        string           `json:"range_from,omitempty"`
-	RangeTo          string           `json:"range_to,omitempty"`
+	TopHostsError    []HostErrorStat      `json:"top_hosts_error"`
+	HostTraffic      []HostTrafficStat    `json:"host_traffic,omitempty"`
+	TopPaths         []NamedCount         `json:"top_paths"`
+	TopBackends      []BackendStat        `json:"top_backends"`
+	Slowest          []SlowRequest        `json:"slowest"`
+	ErrorSamples     []SlowRequest        `json:"error_samples,omitempty"`
+	LatencyHistogram []LatencyBucket      `json:"latency_histogram"`
+	LatencySLO       []LatencySLOSeg      `json:"latency_slo"`
+	Delta            OverviewDelta        `json:"delta"`
+	ParseSkipped     int                  `json:"parse_skipped"`
+	ParseIssueOpen   int                  `json:"parse_issue_open"`
+	ParseableInTail  int                  `json:"parseable_in_tail"`
+	WindowStale      bool                 `json:"window_stale"`
+	RangeFrom        string               `json:"range_from,omitempty"`
+	RangeTo          string               `json:"range_to,omitempty"`
+	// AuthOAuth2 exposes the process-level OAuth2 login counters (loop breaker,
+	// callback failures, session trims). Always present so a dashboard can alert
+	// on "SSO loop" without log parsing.
+	AuthOAuth2 *coresvc.OAuth2Metrics `json:"auth_oauth2,omitempty"`
+}
+
+// withOAuth2Metrics attaches the OAuth2 counters to an overview snapshot.
+func withOAuth2Metrics(out OverviewMetrics) OverviewMetrics {
+	m := coresvc.GetOAuth2Metrics()
+	out.AuthOAuth2 = &m
+	return out
 }
 
 type TimelineBucket struct {
@@ -220,15 +233,15 @@ func (m *Metrics) Overview(window string) OverviewMetrics {
 				}
 			}
 			out.ParseableInTail = len(rw.Entries)
-			return out
+			return withOAuth2Metrics(out)
 		}
 	}
 	if m.liveHook {
-		return aggregateOverview(nil, window, "rollup_live")
+		return withOAuth2Metrics(aggregateOverview(nil, window, "rollup_live"))
 	}
 	lines, err := m.tailIngressAccessForWindow(window)
 	if err != nil {
-		return aggregateOverview(nil, window, "error")
+		return withOAuth2Metrics(aggregateOverview(nil, window, "error"))
 	}
 	parseResult := ParseAccessLogLines(lines)
 	entries := parseResult.Entries
@@ -247,7 +260,7 @@ func (m *Metrics) Overview(window string) OverviewMetrics {
 			out.ParseIssueOpen = int(n)
 		}
 	}
-	return out
+	return withOAuth2Metrics(out)
 }
 
 // OverviewWithRange returns metrics for [from, to].
@@ -270,7 +283,7 @@ func (m *Metrics) overviewAbsolute(q MetricsRangeQuery) OverviewMetrics {
 		StatusCounts: map[string]int{"2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0},
 	}
 	if m.rollup == nil {
-		return out
+		return withOAuth2Metrics(out)
 	}
 	live := m.rollup.LiveEntriesInRange(from, anchor)
 	if stored, ok := m.rollup.AggregateOverviewAbsolute(from, anchor, "rollup_hybrid", live); ok {
@@ -283,14 +296,14 @@ func (m *Metrics) overviewAbsolute(q MetricsRangeQuery) OverviewMetrics {
 				stored.ParseIssueOpen = int(n)
 			}
 		}
-		return stored
+		return withOAuth2Metrics(stored)
 	}
 	if m.parseIssues != nil {
 		if n, err := m.parseIssues.OpenCount(); err == nil {
 			out.ParseIssueOpen = int(n)
 		}
 	}
-	return out
+	return withOAuth2Metrics(out)
 }
 
 func (m *Metrics) tailIngressAccessForWindow(window string) ([]string, error) {

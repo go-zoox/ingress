@@ -31,6 +31,10 @@ func (s *Service) ValidateOIDCSession(ctx *zoox.Context) (redirected bool, err e
 		ClientSecret: cfg.ClientSecret,
 		RedirectURL:  cfg.RedirectURL,
 		Scopes:       ensureOpenIDScopes(cfg.Scopes),
+		// OIDC reuses the OAuth2 engine; keep the loop breaker and cookie
+		// settings configured under auth.oauth2 effective for OIDC sessions too.
+		LoopBreaker: s.Auth.OAuth2.LoopBreaker,
+		Cookies:     s.Auth.OAuth2.Cookies,
 	}
 	clone := *s
 	clone.Auth.OAuth2 = oauthCfg

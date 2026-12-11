@@ -418,7 +418,7 @@ auth:
 
 #### 多副本部署
 
-OAuth2/OIDC 的 **CSRF `state`** 与 **登录后跳转 URL** 都存在**加密的 session cookie** 中，而该 cookie 是用 `app.Config.SecretKey` 加密的。当你没有配置 `SecretKey` 时，会退化为**每个进程随机生成**的密钥。如果**多副本 + 负载均衡**部署，回调请求可能落到与发起跳转不同的副本上：该副本无法解密 cookie，CSRF `state` 为空，回调返回 **401**。
+OAuth2/OIDC 的 **CSRF `state`** 与 **登录后跳转 URL** 都存在**加密的 session cookie** 中，而该 cookie 是用 `app.Config.SecretKey` 加密的。当你没有配置 `SecretKey` 时，会退化为**每个进程随机生成**的密钥。如果**多副本 + 负载均衡**部署，回调请求可能落到与发起跳转不同的副本上：该副本无法解密 cookie，CSRF `state` 为空，回调会被当作过期状态自动重新登录（并受下一节的熔断保护），而不是直接返回 401。
 
 要让 OAuth2 在多副本下正常工作，请在**每个副本**上设置相同的会话密钥：
 
@@ -452,25 +452,93 @@ export SECRET_KEY="a-long-random-shared-secret"
 
 CSRF `state`、登录后跳转 URL 和用户信息都放在同一个**客户端**加密 session cookie（`gsession`）里。
 浏览器对单个 cookie 有约 **4096 字节**的上限，超限的 `Set-Cookie` 会被**静默丢弃**。一旦发生，
-新的 `state` 再也存不进去，之后每个回调都会 **401**，而且不会自行恢复。这正是“重启 ingress 才能恢复”的原因：
+新的 `state` 再也存不进去，之后每个回调都会失败，而且不会自行恢复。这正是“重启 ingress 才能恢复”的原因：
 未配置 `secret_key` 时会话密钥是**每进程随机**的，重启让旧 cookie 无法解密，浏览器才会接受一个新的小 cookie
 （代价是所有人都被登出）。
 
 现在 ingress 会限制 OAuth2 会话负载（最多 8 个在途流程、按最先入先淘汰、跳转 URL 截断、不保存 access token 与 permissions/groups），
 并在回调 `state` 找不到时**自动恢复**：删除过期的网关 session cookie（只回一个很小的 `Set-Cookie`，
-浏览器会立刻接受，而不是继续拒绝那个超限值），然后重定向到 `/?_ingress_oauth2_retry=1` 重新发起一次登录。
-重试登录的 CSRF state 会带 `r1.` 前缀；再次失败则直接返回 **401**，不会陷入
-`/authorize` ⇄ `/callback` 的无限重定向。限制同时使用两个标记——重试 query/state 前缀，以及
-60 秒有效期的 `ingress_oauth2_retry` cookie（覆盖会丢掉 query 的重定向链）——因此不依赖某个可能被浏览器丢弃的 cookie。
+浏览器会立刻接受，而不是继续拒绝那个超限值），丢弃在途流程 cookie，并**重新发起登录**——与第一次访问的跳转完全相同，
+而不是返回 401 页面。浏览器因此无需重启 ingress、也无需手动清理 cookie 即可继续工作。
+
+以下情况按同样方式处理：回调**没有** `code`/`state`（刷新 `/oauth2/callback` 页面、书签/历史记录、导航中断），
+或提供方返回错误（`?error=access_denied&…`）。它们会记录日志
+（`auth.oauth2.callback_incomplete`，`reason=provider_error` 或 `reason=missing_code_or_state`）后重新发起登录，
+而不再返回 401；过期回调会记录 `auth.oauth2.login_restart … reason=stale_state`。
+
+连续失败仍由下一节的**熔断器**兜底：第一次触发会自动恢复并重试一次，只有重试再次失败时才会显示恢复页面。
 
 关于自动恢复的几点说明：
 
 - 会删除整个网关 OAuth2 session cookie，因此其它标签页中在途的登录也会丢失（重新发起即可）；
-- 会跳转到 `/`，不保留原始深链；
-- 若 `/` 本身未受保护，这次跳转相当于一次空页面加载，但过期 cookie 已被删除，
-  用户下一次访问受保护路径即可正常登录。
+- 多副本部署仍必须共享同一个 `secret_key`：否则每个副本都会拒绝其它副本的 cookie，重试只会以恢复页面告终。
 
-**多副本**部署仍必须共享同一个 `secret_key`：否则自动重试不可能成功，用户会在一次重试后得到 401。
+#### SSO 授权循环熔断与排障
+
+OAuth2 登录失败可能演变成**无限浏览器重定向循环**：浏览器不断在
+`GET <console>/` → 提供方 `/authorize` → `<console>/oauth2/callback` → `/` 之间往返，
+而回调始终没有被 ingress 处理，每一轮都会签发新的授权码。生产环境曾出现单个浏览器连续 42 小时的循环
+（约 49 次 `/authorize`/分钟，0 次成功回调），产生数千个未使用的授权码。
+任何“回调丢失”的原因都可能触发它：session cookie 超限被浏览器丢弃、多副本 `secret_key` 不一致、
+网关/路由吞掉回调路径、插件中断导航等。
+
+因此 ingress 会统计**顶层浏览器导航**发起的新登录跳转，并触发熔断：
+
+```yaml
+auth:
+  type: oauth2
+  oauth2:
+    provider: doreamon
+    client_id: ...
+    client_secret: ...
+    loop_breaker:
+      enabled: true        # 默认 true
+      max_redirects: 6     # 默认 6：每个窗口允许的登录跳转次数
+      window_seconds: 60   # 默认 60
+```
+
+- 计数器存放在独立的轻量 cookie `ingress_oauth2_bounce`（`{count, first_ts}`，10 分钟）中，而不是网关 session：
+  它足够小，并且恰好能在“session cookie 超限/密钥不一致”这类故障下存活。成功登录后清空计数器与恢复标记。
+- 只统计**顶层导航**（Fetch Metadata `Sec-Fetch-Dest: document`，或对不支持该头的老客户端读取 HTML `Accept`）。
+  子资源（favicon、JS/CSS/图片）与 API/JSON 请求**不消耗**预算——v1.26.1 的计数器统计了所有请求，
+  连 401 页面自身的 favicon 也会计数，用户刷新两次就会被熔断。
+- **第一次**触发时执行自动恢复：删除过期的网关 session cookie、丢弃流程 cookie、写入短时标记
+  `ingress_oauth2_loop_trip`，并带 `X-Ingress-Auth-Recover: 1` 重定向回浏览器原本要访问的页面——一次干净的重试，而不是死胡同；
+  重试期间重新计数。若触发恢复的是回调请求本身，则恢复到 `/`（重放 callback URL 只会立即再次过期）。
+- 若重试再次失败（回调过期/不完整，或跳转继续累积），下一次触发返回 **401**，带
+  **`X-Ingress-Auth-Loop: 1`** 且无 `Location`。页面会提示“已在本次失败后自动清理登录状态并重试一次，仍未成功”，
+  并建议稍后重试或联系管理员；页面走通用 `error_pages` 机制（`error_pages.<status>` 覆盖与 `expose_details` 仍然生效）。
+- 正常登录只跳转一次；默认 60 秒 6 次留有余量，不会误伤正常登录。如需关闭可设置
+  `loop_breaker.enabled: false`，或按部署实际情况调大 `max_redirects`。
+
+OAuth2 流程表（`state → 原始 URL`）也从 session cookie 移到了独立的小 cookie
+`ingress_oauth2_flow`（HttpOnly、`SameSite=Lax`、仅 https 加 `Secure`、300 秒、最多 8 个流程 / 1536B），
+避免并发登录把 session cookie 撑大（这是浏览器丢弃 cookie 并引发循环的常见原因）。滚动升级期间仍会读取
+session 中的旧在途流程。写入前会估算 session cookie 大小：超过 `auth.oauth2.cookies.max_bytes`（默认 `3584`）时
+把流程裁剪到最新 1 个、用户信息裁剪为 `id`/`username`：
+
+```yaml
+auth:
+  oauth2:
+    cookies:
+      flow_cookie: true   # 默认 true；false 表示回退到 session 存储
+      max_bytes: 3584     # 默认 3584
+```
+
+**怀疑发生循环时的排查步骤：**
+
+1. 查看指标 `GET /api/v1/metrics/overview` → `auth_oauth2`：`oauth2_authorize_redirect_total` 持续上升而
+   `oauth2_callback_ok_total` 持平，就是循环的特征；`oauth2_login_restart_total`、
+   `oauth2_callback_incomplete_total`、`oauth2_callback_state_miss_total` 说明回调为何没有完成；
+   `oauth2_loop_recovered_total` / `oauth2_loop_breaker_total` 说明熔断走到了哪一步（自动恢复一次，然后停止）。
+2. 在 ingress 日志中检索 `auth.oauth2.metric`（例如 `name=oauth2_loop_breaker_total`、
+   `name=oauth2_loop_recovered_total`、`name=oauth2_session_trimmed_total`，以及
+   `oauth2_callback_state_miss_total`）与 `auth.oauth2.login_restart` / `auth.oauth2.callback_incomplete`：
+   这些关键事件会带 host 与 reason 打结构化日志；其余计数器通过指标 API 读取。
+3. 响应头 `X-Ingress-Auth-Recover: 1` 表示熔断已经清理并发出自动重试；`X-Ingress-Auth-Loop: 1` 表示已停止跳转。
+   请检查多副本 `secret_key` 是否一致、回调路径路由（路径级认证必须覆盖 `/oauth2/callback`）、以及提供方是否在静默拒绝回调。
+4. `oauth2_callback_state_miss_total` 增长表示回调到达时没有匹配的流程（cookie 被丢弃/来自其它副本）；
+   `oauth2_exchange_failure_total` 增长表示 token/user 换取本身失败（提供方问题）。
 
 #### 排障：OAuth2 callback 返回 401
 
@@ -478,10 +546,10 @@ CSRF `state`、登录后跳转 URL 和用户信息都放在同一个**客户端*
 
 | 日志信息 | 原因 / 处理 |
 |---------|-------------|
-| `state mismatch …` | 浏览器 cookie 中没有对应流程：来自其它副本/进程的 cookie、cookie 超限被浏览器丢弃、或从历史记录打开了旧的 callback。ingress 会自动恢复一次（见上）；自动重试后仍失败时日志里会再次出现 `state mismatch …`，此时检查 `secret_key`（多副本）并清理站点 cookie。 |
-| `identity provider returned "…"` | 提供方拒绝了授权请求（`access_denied`、scope 不合法、或 `redirect_uri` 未登记）。修改提供方的应用配置。 |
+| `auth.oauth2.login_restart … reason=stale_state` | 浏览器 cookie 中没有对应流程：来自其它副本/进程的 cookie、cookie 超限被浏览器丢弃、或从历史记录打开了旧的 callback。ingress 会自动清理并重新发起登录（受熔断保护）；反复出现时会记录 `oauth2_loop_breaker_total`，此时检查 `secret_key`（多副本）。 |
+| `auth.oauth2.callback_incomplete … reason=provider_error` | 提供方拒绝了授权请求（`access_denied`、scope 不合法、或 `redirect_uri` 未登记）并以 `?error=` 回调。ingress 会重新发起登录；若持续出现请修改提供方应用配置。 |
+| `auth.oauth2.callback_incomplete … reason=missing_code_or_state` | 回调没有携带 `code`/`state`（重定向被截断、手工修改/刷新 URL）。ingress 会重新发起登录。 |
 | `exchange failed: …` | 调用提供方 `/token` 或 `/user` 失败（client secret 错误、提供方不可达/TLS 问题）。现在**不会在换取 token 之前消费 flow**，重新加载该 callback URL 即可重试；但若 code 已在 `/token` 被兑换（授权码一次性），则需重新发起登录。 |
-| `missing code or state` | 回调请求没有携带 `code`/`state`（重定向被截断、手工修改 URL，或提供方返回了不带 `code` 的错误）。 |
 | `exchange panic: …` | 提供方 `/token` 返回了非预期负载（go-zoox/oauth2 的空指针问题，例如 HTTP 200 且 JSON 带 `code`）。检查提供方的 token 接口；该请求会返回 401 而不是 500。 |
 
 使用**路径级认证**（`paths[].backend.service.auth`）时，回调路径（`/oauth2/callback` 或 `redirect_url` 的路径）

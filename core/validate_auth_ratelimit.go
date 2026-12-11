@@ -88,6 +88,9 @@ func validateServiceAuth(auth service.Auth, loc string) error {
 		if err := oauth2url.Validate(auth.OAuth2.Provider, auth.OAuth2.BaseURL); err != nil {
 			return fmt.Errorf("%s: auth.oauth2: %w", loc, err)
 		}
+		if err := validateOAuth2LoopBreaker(auth.OAuth2, loc); err != nil {
+			return err
+		}
 	case "oidc":
 		hasProvider := strings.TrimSpace(auth.OIDC.Provider) != ""
 		hasIssuer := strings.TrimSpace(auth.OIDC.Issuer) != ""
@@ -102,6 +105,26 @@ func validateServiceAuth(auth service.Auth, loc string) error {
 				return fmt.Errorf("%s: auth.oidc.client_secret is required when provider is set", loc)
 			}
 		}
+	}
+	return nil
+}
+
+// validateOAuth2LoopBreaker rejects nonsensical breaker/cookie budgets. Zero
+// values are valid and select the defaults (6 navigations / 60s / 3584 bytes).
+func validateOAuth2LoopBreaker(cfg service.OAuth2Auth, loc string) error {
+	if cfg.LoopBreaker.MaxRedirects < 0 {
+		return fmt.Errorf("%s: auth.oauth2.loop_breaker.max_redirects must be >= 1 (or unset for the default 6)", loc)
+	}
+	if cfg.LoopBreaker.WindowSeconds < 0 {
+		return fmt.Errorf("%s: auth.oauth2.loop_breaker.window_seconds must be >= 1 (or unset for the default 60)", loc)
+	}
+	if cfg.Cookies.MaxBytes < 0 {
+		return fmt.Errorf("%s: auth.oauth2.cookies.max_bytes must be >= 1 (or unset for the default 3584)", loc)
+	}
+	if cfg.Cookies.MaxBytes > 0 && cfg.Cookies.MaxBytes < 1024 {
+		// A budget below 1024 cannot hold even the minimal identity JSON + session
+		// overhead; trimming would not help and login would keep failing.
+		return fmt.Errorf("%s: auth.oauth2.cookies.max_bytes must be >= 1024 (or unset for the default 3584)", loc)
 	}
 	return nil
 }
