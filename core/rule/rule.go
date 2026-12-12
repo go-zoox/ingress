@@ -21,6 +21,9 @@ type Rule struct {
 	HostType string `config:"host_type"`
 	// Enabled controls whether the rule participates in routing. Omitted or true = enabled.
 	Enabled *bool `config:"enabled"`
+	// Compression optional per-route static-asset response compression; global
+	// compression and paths[].compression also apply as layers.
+	Compression Compression `config:"compression"`
 	// ConnectProxy enables forward-proxy handling for this proxy hostname:
 	// both CONNECT (HTTPS targets) and absolute-form HTTP requests
 	// (GET http://target/...). For both forms the HTTP Host is the destination,
@@ -90,6 +93,9 @@ type Path struct {
 	Backend Backend `config:"backend"`
 	// Security optional per-path security response headers; global and rules[].security apply as baseline.
 	Security Security `config:"security"`
+	// Compression optional per-path static-asset response compression; global and
+	// rules[].compression apply as baseline.
+	Compression Compression `config:"compression"`
 }
 
 type Redirect struct {

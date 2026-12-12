@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/go-zoox/ingress/core/compression"
 	"github.com/go-zoox/ingress/core/ratelimit"
 	"github.com/go-zoox/ingress/core/security"
 	"github.com/go-zoox/ingress/core/waf"
@@ -96,6 +97,11 @@ func (c *core) prepare() error {
 	c.security, err = security.Compile(c.cfg.Security, c.cfg.Rules)
 	if err != nil {
 		return fmt.Errorf("compile security: %w", err)
+	}
+
+	c.compression, err = compression.Compile(c.cfg.Compression, c.cfg.Rules)
+	if err != nil {
+		return fmt.Errorf("compile compression: %w", err)
 	}
 
 	c.errorPages, err = compileErrorPages(c.cfg)

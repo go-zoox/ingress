@@ -18,7 +18,10 @@ type accessLogMeta struct {
 	IPAllowBypass    bool
 	// AuthSkip is true only when authentication was due to run but the request
 	// path matched auth.exclude_paths (not when auth is disabled entirely).
-	AuthSkip               bool
+	AuthSkip bool
+	// Compression is the content coding applied to this response: br/zstd/
+	// gzip/deflate, "upstream" for an upstream-encoded pass-through, or "".
+	Compression            string
 	UpstreamStatus         int
 	UpstreamResponseLength int64
 	UpstreamResponseTime   time.Duration
@@ -144,6 +147,9 @@ func buildAccessLogExtraFields(req *http.Request, meta accessLogMeta) string {
 	}
 	if meta.AuthSkip {
 		line += " auth_skip=1"
+	}
+	if meta.Compression != "" {
+		line += " compress=" + accessLogFieldValue(meta.Compression)
 	}
 	return line
 }

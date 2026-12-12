@@ -48,6 +48,9 @@ type Config struct {
 	RateLimit rule.RateLimit `config:"rate_limit"`
 	// Security optional global baseline for HTTP security response headers (HSTS, CORS, frame, etc.).
 	Security rule.Security `config:"security"`
+	// Compression optional global baseline for static-asset response compression
+	// (br / zstd / gzip / deflate); rules[].compression and paths[].compression override it.
+	Compression rule.Compression `config:"compression"`
 	// Proxy controls reverse-proxy request forwarding behavior.
 	Proxy Proxy `config:"proxy"`
 	// Maintenance global host registry and default 503 settings (see maintenance.hosts).

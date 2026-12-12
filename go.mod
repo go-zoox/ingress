@@ -3,6 +3,7 @@ module github.com/go-zoox/ingress
 go 1.25.0
 
 require (
+	github.com/andybalholm/brotli v1.3.0
 	github.com/creack/pty v1.1.24
 	github.com/dop251/goja v0.0.0-20260311135729-065cd970411c
 	github.com/go-zoox/cache v1.0.7
@@ -24,6 +25,7 @@ require (
 	github.com/go-zoox/websocket v1.3.5
 	github.com/go-zoox/zoox v1.18.11
 	github.com/google/uuid v1.6.0
+	github.com/klauspost/compress v1.20.5
 	github.com/oschwald/geoip2-golang v1.13.0
 	github.com/traefik/yaegi v0.16.1
 	golang.org/x/crypto v0.51.0

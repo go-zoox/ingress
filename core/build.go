@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-zoox/ingress/core/compression"
 	"github.com/go-zoox/ingress/core/ratelimit"
 	"github.com/go-zoox/ingress/core/rule"
 	"github.com/go-zoox/ingress/core/security"
@@ -348,15 +349,19 @@ func (c *core) build() error {
 			if policyHandler != nil && httpCacheMethodAllowed(method, policyHandler) && !httpCacheRequestBypasses(ctx.Request, policyHandler) {
 				handlerCacheKey = buildHTTPCacheStorageKey(ctx.Request, hostname, path, policyHandler)
 				applySecurityHeaders(ctx, secProf)
-				if hit, code, ulen := tryServeHTTPCache(ctx, policyHandler, handlerCacheKey); hit {
+				hitCoding := c.compressionCodingForHandlerCache(ctx, ruleIdx, pathIdx, handlerType)
+				handlerCacheProfile := c.compressionProfileForMatch(ruleIdx, pathIdx)
+				if hit, appliedCoding, code, ulen := serveHTTPCacheHitCompressed(ctx, policyHandler, handlerCacheKey, handlerCacheProfile, hitCoding); hit {
 					hDur := time.Since(handlerCacheStart)
-					c.logAccess(ctx, hostname, handlerAccessTarget(handlerType), method, path, ctx.Request.Proto, code, hDur, accessLogMeta{
+					meta := accessLogMeta{
 						IPAllowBypass:          ipAllowBypass,
 						CacheHit:               true,
+						Compression:            compressionLogValueForPolicy(handlerCacheProfile, ctx.Request.Method, path, compressionLogValue(appliedCoding)),
 						UpstreamStatus:         code,
 						UpstreamResponseLength: ulen,
 						UpstreamResponseTime:   hDur,
-					})
+					}
+					c.logAccess(ctx, hostname, handlerAccessTarget(handlerType), method, path, ctx.Request.Proto, code, hDur, meta)
 					return false, true, nil
 				}
 				if httpCacheShouldCaptureHandlerResponse(method, policyHandler) {
@@ -372,6 +377,10 @@ func (c *core) build() error {
 
 			handlerStart := time.Now()
 			applySecurityHeaders(ctx, secProf)
+
+			handlerCompression := compression.Identity
+			handlerCompressionProfile := c.compressionProfileForMatch(ruleIdx, pathIdx)
+			handlerCacheStored := false
 
 			switch handlerType {
 			case handlerTypeStaticResponse:
@@ -409,8 +418,45 @@ func (c *core) build() error {
 				if contentType := mime.TypeByExtension(filepath.Ext(targetFilePath)); contentType != "" {
 					ctx.Writer.Header().Set("Content-Type", contentType)
 				}
-				ctx.Status(http.StatusOK)
-				ctx.Writer.Write(content)
+
+				// Static asset compression: file_server reads the whole file into
+				// memory, so the body can be compressed directly and Content-Length
+				// kept exact. The backend cache keeps storing the identity body.
+				fileExt := filepath.Ext(targetFilePath)
+				profile := handlerCompressionProfile
+				if coding := c.compressionCodingForFileServer(ctx, ruleIdx, pathIdx, fileExt); coding != compression.Identity && profile != nil &&
+					profile.ResponseCompressible(http.StatusOK, ctx.Writer.Header()) && profile.SizeEligible(int64(len(content))) {
+					if encoded, cerr := compression.CompressBuffer(coding, profile.Level(coding), content); cerr == nil {
+						handlerCompression = coding
+						var identityHeader map[string][]string
+						if policyHandler != nil {
+							identityHeader = cloneHeadersForCache(ctx.Writer.Header(), policyHandler.SkipVary)
+						}
+						applyCompressionHeaders(ctx.Writer.Header(), coding, int64(len(encoded)))
+						ctx.Status(http.StatusOK)
+						ctx.Writer.Write(encoded)
+						// The generic end-of-handler cache store tears down the
+						// captured bytes with whatever headers are live; after
+						// compression that capture holds the encoded body. Never
+						// let it be persisted as an identity entry: the identity
+						// body is stored explicitly below (when eligible).
+						handlerCacheStored = true
+						if identityHeader != nil && handlerCacheKey != "" && httpCacheShouldStoreHandler(http.StatusOK, http.Header(identityHeader), len(content), policyHandler) {
+							ttl := httpCacheTTLFromResponseHeader(http.Header(identityHeader), policyHandler.TTL)
+							ent := &httpCacheEntry{
+								StatusCode: http.StatusOK,
+								Header:     identityHeader,
+								Body:       append([]byte(nil), content...),
+							}
+							_ = ctx.Cache().Set(handlerCacheKey, ent, ttl)
+							handlerCacheStored = true
+						}
+					}
+				}
+				if handlerCompression == compression.Identity {
+					ctx.Status(http.StatusOK)
+					ctx.Writer.Write(content)
+				}
 			case handlerTypeTemplates:
 				if handlerCfg.RootDir == "" {
 					return false, false, proxy.NewHTTPError(http.StatusInternalServerError, "handler.root_dir is required for templates")
@@ -442,7 +488,7 @@ func (c *core) build() error {
 				return false, false, proxy.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("unsupported handler.type: %s", handlerType))
 			}
 
-			if captureBuf != nil && policyHandler != nil && handlerCacheKey != "" {
+			if captureBuf != nil && !handlerCacheStored && policyHandler != nil && handlerCacheKey != "" {
 				// Persist handler output only when policy and response headers allow (200, no Vary / no-store / Set-Cookie, size cap).
 				st := ctx.Writer.Status()
 				hdr := ctx.Writer.Header()
@@ -465,6 +511,7 @@ func (c *core) build() error {
 			}
 			c.logAccess(ctx, hostname, handlerAccessTarget(handlerType), method, path, ctx.Request.Proto, handlerStatusCode, handlerDuration, accessLogMeta{
 				IPAllowBypass:          ipAllowBypass,
+				Compression:            compressionLogValueForPolicy(handlerCompressionProfile, ctx.Request.Method, path, compressionLogValue(handlerCompression)),
 				UpstreamStatus:         handlerStatusCode,
 				UpstreamResponseLength: respLen,
 				UpstreamResponseTime:   handlerDuration,
@@ -606,6 +653,15 @@ func (c *core) build() error {
 
 		proxyStart := time.Now()
 
+		// Static asset compression policy for this route/path. The negotiated
+		// coding is also used to decide whether the upstream Accept-Encoding is
+		// pinned to identity (compression.upstream_accept_encoding: prefer_identity).
+		serviceCompressionProfile := c.compressionProfileForMatch(ruleIdx, pathIdx)
+		serviceCompressionCoding := c.compressionCodingForProxy(ctx, ruleIdx, pathIdx)
+		serviceCompressionPreferIdentity := serviceCompressionCoding != compression.Identity &&
+			serviceCompressionProfile != nil &&
+			serviceCompressionProfile.UpstreamAcceptEncodingMode() != compression.UpstreamPassthrough
+
 		// Service HTTP cache: read before RoundTrip; write in OnResponse after buffering (GET upstream responses only for populate).
 		routeBackend := effectiveRouteBackend(matchedRule, pathBackend)
 		pc := httpCachePolicyForRequest(path, normalizeHTTPCache(routeBackend.Cache))
@@ -622,16 +678,18 @@ func (c *core) build() error {
 			if pc != nil && httpCacheMethodAllowed(method, pc) && !httpCacheRequestBypasses(ctx.Request, pc) {
 				httpCacheStoreKey = buildHTTPCacheStorageKey(ctx.Request, hostname, path, pc)
 				applySecurityHeaders(ctx, secProf)
-				if hit, code, ulen := tryServeHTTPCache(ctx, pc, httpCacheStoreKey); hit {
+				if hit, appliedCoding, code, ulen := serveHTTPCacheHitCompressed(ctx, pc, httpCacheStoreKey, serviceCompressionProfile, serviceCompressionCoding); hit {
 					hitDur := time.Since(proxyStart)
-					c.logAccess(ctx, hostname, serviceIns.Target(), method, path, ctx.Request.Proto, code, hitDur, accessLogMeta{
+					meta := accessLogMeta{
 						IPAllowBypass:          ipAllowBypass,
 						AuthSkip:               authSkip,
 						CacheHit:               true,
 						UpstreamStatus:         code,
 						UpstreamResponseLength: ulen,
 						UpstreamResponseTime:   hitDur,
-					})
+					}
+					meta.Compression = compressionLogValueForPolicy(serviceCompressionProfile, ctx.Request.Method, path, compressionLogValue(appliedCoding))
+					c.logAccess(ctx, hostname, serviceIns.Target(), method, path, ctx.Request.Proto, code, hitDur, meta)
 					return false, true, nil
 				}
 				httpCacheMayStore = true
@@ -655,6 +713,13 @@ func (c *core) build() error {
 			// apply headers
 			for k, v := range serviceIns.Request.Headers {
 				req.Header.Set(k, v)
+			}
+
+			// compression: when prefer_identity is configured, keep the upstream
+			// response uncompressed so ingress can negotiate the client's best
+			// coding itself (equivalent to nginx's proxy_set_header Accept-Encoding "").
+			if serviceCompressionPreferIdentity {
+				req.Header.Set("Accept-Encoding", "identity")
 			}
 
 			// apply query
@@ -721,12 +786,38 @@ func (c *core) build() error {
 				res.Body = io.NopCloser(bytes.NewReader(body))
 			}
 
+			// Static asset compression happens after the backend cache stored the
+			// identity body (so hits can be compressed per client) and before the
+			// access log line is emitted, which records the applied coding.
+			//
+			// upstreamResponseLength keeps the origin length for the access log;
+			// compressProxyResponse rewrites res.ContentLength to the encoded size.
+			upstreamResponseLength := res.ContentLength
+			appliedCompression := ""
+			if serviceCompressionProfile != nil && serviceCompressionProfile.Enabled() &&
+				ctx.Request.Method == http.MethodGet && serviceCompressionProfile.StaticRequest(path) &&
+				ctx.Request.Header.Get("Range") == "" {
+				if compression.UpstreamEncoded(res.Header) {
+					// Never double-compress: upstream compressed bodies are passed
+					// through untouched in v1 (even when the client does not accept
+					// that coding).
+					appliedCompression = "upstream"
+				} else if coding := serviceCompressionProfile.Negotiate(ctx.Request.Header.Get("Accept-Encoding")); coding != compression.Identity &&
+					serviceCompressionProfile.ResponseCompressible(res.StatusCode, res.Header) {
+					if err := compressProxyResponse(res, serviceCompressionProfile, coding); err != nil {
+						return err
+					}
+					appliedCompression = string(coding)
+				}
+			}
+
 			upstreamDuration := time.Since(proxyStart)
 			c.logAccess(ctx, hostname, serviceIns.Target(), method, path, ctx.Request.Proto, res.StatusCode, upstreamDuration, accessLogMeta{
 				IPAllowBypass:          ipAllowBypass,
 				AuthSkip:               authSkip,
+				Compression:            compressionLogValueForPolicy(serviceCompressionProfile, ctx.Request.Method, path, appliedCompression),
 				UpstreamStatus:         res.StatusCode,
-				UpstreamResponseLength: res.ContentLength,
+				UpstreamResponseLength: upstreamResponseLength,
 				UpstreamResponseTime:   upstreamDuration,
 			})
 

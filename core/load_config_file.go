@@ -19,9 +19,9 @@ func LoadConfigFile(cfg *Config, filePath string) error {
 	if err != nil {
 		return err
 	}
-	normalized, changed, err := normalizeAuthExcludePathsYAML(raw)
+	normalized, changed, err := normalizeConfigYAML(raw)
 	if err != nil {
-		return fmt.Errorf("normalize auth.exclude_paths: %w", err)
+		return fmt.Errorf("normalize config yaml: %w", err)
 	}
 	if !changed {
 		return config.Load(cfg, &config.LoadOptions{FilePath: filePath})
@@ -44,9 +44,10 @@ func LoadConfigFile(cfg *Config, filePath string) error {
 	return config.Load(cfg, &config.LoadOptions{FilePath: tmpPath})
 }
 
-// normalizeAuthExcludePathsYAML rewrites scalar auth.exclude_paths entries into
+// normalizeConfigYAML rewrites scalar list entries that the config decoder cannot
+// decode into []struct (auth.exclude_paths and compression.exclude_paths) into
 // mapping nodes. It returns the original bytes when nothing needed rewriting.
-func normalizeAuthExcludePathsYAML(raw []byte) ([]byte, bool, error) {
+func normalizeConfigYAML(raw []byte) ([]byte, bool, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, false, err
@@ -74,6 +75,19 @@ func normalizeAuthExcludePathsYAML(raw []byte) ([]byte, bool, error) {
 	// fallback:
 	changed = normalizeBackendAuthNode(mappingValue(root, "fallback"), &changed) || changed
 
+	// compression.exclude_paths (global, rules[].compression, paths[].compression):
+	changed = normalizeCompressionExcludePathsNode(mappingValue(root, "compression"), &changed) || changed
+	if rules := mappingValue(root, "rules"); rules != nil && rules.Kind == yaml.SequenceNode {
+		for _, r := range rules.Content {
+			changed = normalizeCompressionExcludePathsNode(mappingValue(r, "compression"), &changed) || changed
+			if paths := mappingValue(r, "paths"); paths != nil && paths.Kind == yaml.SequenceNode {
+				for _, p := range paths.Content {
+					changed = normalizeCompressionExcludePathsNode(mappingValue(p, "compression"), &changed) || changed
+				}
+			}
+		}
+	}
+
 	if !changed {
 		return raw, false, nil
 	}
@@ -97,6 +111,33 @@ func normalizeBackendAuthNode(backend *yaml.Node, changed *bool) bool {
 		return false
 	}
 	paths := mappingValue(auth, "exclude_paths")
+	if paths == nil || paths.Kind != yaml.SequenceNode {
+		return false
+	}
+	for i, item := range paths.Content {
+		if item.Kind != yaml.ScalarNode {
+			continue
+		}
+		wrapped := &yaml.Node{
+			Kind: yaml.MappingNode,
+			Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "match"},
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: item.Value},
+			},
+		}
+		paths.Content[i] = wrapped
+		*changed = true
+	}
+	return true
+}
+
+// normalizeCompressionExcludePathsNode rewrites scalar compression.exclude_paths
+// entries (for example `- /assets/vendor/*`) into `- match: ...` mappings.
+func normalizeCompressionExcludePathsNode(compression *yaml.Node, changed *bool) bool {
+	if compression == nil {
+		return false
+	}
+	paths := mappingValue(compression, "exclude_paths")
 	if paths == nil || paths.Kind != yaml.SequenceNode {
 		return false
 	}

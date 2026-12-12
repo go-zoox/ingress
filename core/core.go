@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/go-zoox/ingress/core/compression"
 	"github.com/go-zoox/ingress/core/ratelimit"
 	"github.com/go-zoox/ingress/core/security"
 	"github.com/go-zoox/ingress/core/waf"
@@ -57,7 +58,8 @@ type core struct {
 
 	rateLimits *ratelimit.Ingress
 
-	security *security.Ingress
+	security    *security.Ingress
+	compression *compression.Ingress
 
 	errorPages *compiledErrorPages
 

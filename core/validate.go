@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-zoox/ingress/core/compression"
 	"github.com/go-zoox/ingress/core/ratelimit"
 	"github.com/go-zoox/ingress/core/rule"
 	"github.com/go-zoox/ingress/core/security"
@@ -40,6 +41,10 @@ func ValidateConfig(cfg *Config) error {
 
 	if _, err := security.Compile(cfg.Security, cfg.Rules); err != nil {
 		return fmt.Errorf("security: %w", err)
+	}
+
+	if _, err := compression.Compile(cfg.Compression, cfg.Rules); err != nil {
+		return fmt.Errorf("compression: %w", err)
 	}
 
 	if err := validateErrorPages(cfg); err != nil {
