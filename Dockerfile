@@ -1,5 +1,6 @@
 # Admin web UI (embedded into Go binary via core/admin/static)
-FROM --platform=$BUILDPLATFORM node:22-alpine AS web
+# FROM --platform=$BUILDPLATFORM node:22-alpine AS web
+FROM --platform=$BUILDPLATFORM whatwewant/builder-node:v24-1 AS web
 
 WORKDIR /build/core/admin/web
 
