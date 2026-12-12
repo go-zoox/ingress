@@ -3,6 +3,7 @@ import { AuthFormFields } from './AuthFormFields'
 import { BackendCacheFormFields } from './BackendCacheFormFields'
 import { BackendCoreFormFields } from './BackendCoreFormFields'
 import { BackendTypeTabs } from './BackendTypeTabs'
+import { CompressionLayerFormFields } from './CompressionFormFields'
 import { ConnectProxyFormFields } from './ConnectProxyFormFields'
 import { EntityFormLayout, EntityFormUnavailable, type EntityFormSection } from './EntityFormLayout'
 import { HealthCheckFormFields } from './HealthCheckFormFields'
@@ -13,6 +14,7 @@ import { MaintenanceFormFields } from './MaintenanceFormFields'
 import { ServiceRequestFormFields } from './ServiceRequestFormFields'
 import type { BackendForm, PathForm, RuleForm } from '../../lib/configEntities'
 import { securityLayerBadge, serviceRequestConfigured } from '../../lib/configEntities'
+import { compressionLayerBadge, type CompressionLayerFormSlice } from '../../lib/compressionConfig'
 import type { ServiceForm } from '../../lib/services'
 
 export type RuleEntitySectionId =
@@ -26,6 +28,7 @@ export type RuleEntitySectionId =
   | 'maintenance'
   | 'upstream'
   | 'cache'
+  | 'compression'
   | 'security'
   | 'rate_limit'
 
@@ -70,6 +73,10 @@ const SECTION_COPY: Record<RuleEntitySectionId, { label: string; description: st
     label: '响应缓存',
     description: 'HTTP 响应缓存 backend.cache（service / handler / redirect）。',
   },
+  compression: {
+    label: '压缩',
+    description: '静态资源响应压缩 compression（全局 → 规则 → 路径三层继承；仅 GET 静态资源，需 enabled: true 生效）。',
+  },
   security: {
     label: '安全',
     description: '覆盖全局 security: 的响应头与 CORS（Host 或 Path 级）。',
@@ -86,8 +93,8 @@ function serviceOnly(form: BackendForm): boolean {
 
 function ruleSections(form: BackendForm & { paths?: PathForm[] }, includePaths: boolean): EntityFormSection[] {
   const ids: RuleEntitySectionId[] = includePaths
-    ? ['basic', 'backend', 'ip_allowlist', 'connect_proxy', 'paths', 'health', 'auth', 'maintenance', 'upstream', 'cache', 'security', 'rate_limit']
-    : ['basic', 'backend', 'health', 'auth', 'maintenance', 'upstream', 'cache', 'security']
+    ? ['basic', 'backend', 'ip_allowlist', 'connect_proxy', 'paths', 'health', 'auth', 'maintenance', 'upstream', 'cache', 'compression', 'security', 'rate_limit']
+    : ['basic', 'backend', 'health', 'auth', 'maintenance', 'upstream', 'cache', 'compression', 'security']
 
   return ids.map((id) => {
     const copy = SECTION_COPY[id]
@@ -101,6 +108,9 @@ function ruleSections(form: BackendForm & { paths?: PathForm[] }, includePaths: 
       section.badge = count > 0 ? count : undefined
     }
     if (id === 'cache' && form.cache_enabled) section.badge = '开'
+    if (id === 'compression' && 'compression_override' in form) {
+      section.badge = compressionLayerBadge(form as unknown as CompressionLayerFormSlice)
+    }
     if (id === 'ip_allowlist' && 'waf_ip_enabled' in form) {
       const ipForm = form as RuleForm
       if (ipForm.waf_ip_enabled) {
@@ -283,6 +293,16 @@ function SharedBackendSections<T extends BackendForm>({
       return (
         <FormGrid columns={1}>
           <BackendCacheFormFields form={form} onChange={onChange} idPrefix={idPrefix} embedded />
+        </FormGrid>
+      )
+    case 'compression':
+      return (
+        <FormGrid columns={1}>
+          <CompressionLayerFormFields
+            form={form as unknown as CompressionLayerFormSlice}
+            onChange={(next) => onChange({ ...form, ...next })}
+            layer={variant}
+          />
         </FormGrid>
       )
     default:

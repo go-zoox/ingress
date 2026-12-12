@@ -20,6 +20,15 @@ import {
   type AuthExcludePathForm,
   type AuthExcludeValidation,
 } from './authExcludePaths'
+import {
+  buildCompressionLayer,
+  compressionLayerFromDoc,
+  compressionYamlSummary,
+  emptyCompressionLayerForm,
+  hasCompressionErrors,
+  validateCompressionForm,
+  type CompressionLayerFormSlice,
+} from './compressionConfig'
 
 export type { AuthExcludeMatchType, AuthExcludePathForm } from './authExcludePaths'
 
@@ -222,7 +231,7 @@ export type BackendForm = {
 
 export type PathForm = {
   path: string
-} & BackendForm & SecurityLayerFormSlice
+} & BackendForm & SecurityLayerFormSlice & CompressionLayerFormSlice
 
 export type CachePathRuleForm = {
   match: string
@@ -460,7 +469,12 @@ export type RuleForm = {
   host_type: string
   enabled: boolean
   paths: PathForm[]
-} & BackendForm & ConnectProxyForm & RateLimitFormSlice & SecurityLayerFormSlice & IPAllowlistFormSlice
+} & BackendForm &
+  ConnectProxyForm &
+  RateLimitFormSlice &
+  SecurityLayerFormSlice &
+  CompressionLayerFormSlice &
+  IPAllowlistFormSlice
 
 export type FallbackForm = {
   backend_type: 'service' | 'redirect'
@@ -949,6 +963,7 @@ export function emptyPathForm(): PathForm {
     path: '/',
     ...emptyBackendForm(),
     ...emptySecurityLayerForm(),
+    ...emptyCompressionLayerForm(),
   }
 }
 
@@ -957,6 +972,7 @@ export function pathToForm(row: Record<string, unknown>): PathForm {
     path: str(row.path),
     ...backendToForm(obj(row.backend)),
     ...securityLayerFromDoc(obj(row.security)),
+    ...compressionLayerFromDoc(obj(row.compression)),
   }
 }
 
@@ -970,6 +986,7 @@ export function ruleToForm(rule: Record<string, unknown>): RuleForm {
     ...connectProxyToForm(obj(rule.connect_proxy)),
     ...rateLimitToForm(obj(rule.rate_limit)),
     ...securityLayerFromDoc(obj(rule.security)),
+    ...compressionLayerFromDoc(obj(rule.compression)),
     ...ipAllowlistFromDoc(obj(rule.waf)),
   }
 }
@@ -984,6 +1001,7 @@ export function emptyRuleForm(): RuleForm {
     ...emptyConnectProxyForm(),
     ...emptyRateLimitForm(),
     ...emptySecurityLayerForm(),
+    ...emptyCompressionLayerForm(),
     ...emptyIPAllowlistForm(),
   }
 }
@@ -1400,6 +1418,9 @@ export function formToPath(form: PathForm, original?: Record<string, unknown>): 
   const secBlock = buildSecurityLayer(form)
   if (secBlock) next.security = secBlock
   else delete next.security
+  const compBlock = buildCompressionLayer(form)
+  if (compBlock) next.compression = compBlock
+  else delete next.compression
   return next
 }
 
@@ -1420,6 +1441,9 @@ export function formToRule(form: RuleForm, original?: Record<string, unknown>): 
   const secBlock = buildSecurityLayer(form)
   if (secBlock) next.security = secBlock
   else delete next.security
+  const compBlock = buildCompressionLayer(form)
+  if (compBlock) next.compression = compBlock
+  else delete next.compression
   const wafBlock = buildIPAllowlistWaf(form, obj(original?.waf))
   if (Object.keys(wafBlock).length > 0) next.waf = wafBlock
   else delete next.waf
@@ -1512,6 +1536,8 @@ export function pathSummary(row: Record<string, unknown>): string {
   if (profile) {
     base += profile === 'off' ? ' · sec:off' : ` · sec:${profile}`
   }
+  const comp = compressionYamlSummary(row.compression)
+  if (comp) base += ` · ${comp}`
   return base
 }
 
@@ -1554,6 +1580,8 @@ export function ruleSummary(rule: Record<string, unknown>): string {
   if (profile) {
     base += profile === 'off' ? ' · sec:off' : ` · sec:${profile}`
   }
+  const comp = compressionYamlSummary(rule.compression)
+  if (comp) base += ` · ${comp}`
   return base
 }
 
@@ -1800,6 +1828,7 @@ export function backendMaintenanceValidationError(form: BackendForm): string | n
 
 export function pathSaveDisabled(form: PathForm): boolean {
   if (!form.path.trim()) return true
+  if (hasCompressionErrors(validateCompressionForm(form, 'path'))) return true
   return backendSaveDisabled(form)
 }
 
@@ -1836,6 +1865,7 @@ export function ruleSaveDisabled(form: RuleForm): boolean {
       return true
     }
   }
+  if (hasCompressionErrors(validateCompressionForm(form, 'rule'))) return true
   return backendSaveDisabled(form)
 }
 

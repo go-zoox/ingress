@@ -3,6 +3,7 @@ import { api, type ConfigModule } from '../api/client'
 import { ConfigModuleForm } from './ConfigModuleForm'
 import { parseModuleDoc } from '../lib/ingressModuleForms'
 import { globalMaintenanceFromDoc, validateGlobalMaintenanceForm } from '../lib/maintenance'
+import { compressionFromDoc, validateCompressionForm } from '../lib/compressionConfig'
 
 const AUTO_APPLY_DEBOUNCE_MS = 400
 
@@ -100,6 +101,16 @@ export const ConfigModulesPanel = forwardRef<ConfigModulesPanelHandle, {
       const err = validateGlobalMaintenanceForm(globalMaintenanceFromDoc(parseModuleDoc(moduleYAMLRef.current)))
       if (err) {
         onError(err)
+        return null
+      }
+    }
+    if (activeIdRef.current === 'compression') {
+      const validation = validateCompressionForm(
+        compressionFromDoc(parseModuleDoc(moduleYAMLRef.current)),
+        'global',
+      )
+      if (validation.errors.length > 0) {
+        onError(`压缩配置校验失败：${validation.errors[0].message}`)
         return null
       }
     }

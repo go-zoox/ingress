@@ -18,6 +18,7 @@ import { SecurityFormFields } from './config/SecurityFormFields'
 import { SslCertsEditor } from './config/SslCertsEditor'
 import { WafRulesEditor } from './config/WafRulesEditor'
 import { ErrorPagesFormFields } from './config/ErrorPagesFormFields'
+import { GlobalCompressionFormFields } from './config/CompressionFormFields'
 import { GlobalMaintenanceFormFields } from './config/GlobalMaintenanceFormFields'
 import { ScenariosEditor } from './scenarios/ScenariosEditor'
 import {
@@ -42,6 +43,10 @@ import {
   str,
   stringifyModuleDoc,
 } from '../lib/ingressModuleForms'
+import {
+  compressionFromDoc,
+  patchGlobalCompression,
+} from '../lib/compressionConfig'
 import {
   patchGlobalRateLimit,
   rateLimitFromDoc,
@@ -873,6 +878,22 @@ function YamlFallbackForm({
   )
 }
 
+function CompressionModuleForm({
+  doc,
+  onChange,
+}: {
+  doc: Record<string, unknown>
+  onChange: (doc: Record<string, unknown>) => void
+}) {
+  const form = compressionFromDoc(doc)
+  return (
+    <GlobalCompressionFormFields
+      form={form}
+      onChange={(next) => onChange(patchGlobalCompression(doc, next))}
+    />
+  )
+}
+
 export function ConfigModuleForm({
   moduleId,
   moduleYAML,
@@ -892,6 +913,8 @@ export function ConfigModuleForm({
       return <GeneralModuleForm doc={doc} onChange={onDocChange} />
     case 'cache':
       return <CacheModuleForm doc={doc} onChange={onDocChange} />
+    case 'compression':
+      return <CompressionModuleForm doc={doc} onChange={onDocChange} />
     case 'proxy':
       return <ProxyModuleForm doc={doc} onChange={onDocChange} />
     case 'admin':
