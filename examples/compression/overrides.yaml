@@ -1,0 +1,70 @@
+# Compression overrides: `rules[].compression` and `paths[].compression`.
+#
+# Merge order is global `compression:` -> `rules[].compression` -> `paths[].compression`;
+# each layer only overrides fields it sets explicitly, so a partial block is enough.
+#
+# This file shows:
+#   - `www.example.com`: rule-level `exclude_paths` (scalar shorthand, first match wins)
+#   - `/assets`: path-level `min_size: 0` + a narrower algorithm list
+#   - `/downloads`: path-level `enabled: false` for already-compressed archives
+#   - `admin.example.com`: rule-level `enabled: false` (console responses stay identity)
+#
+# Validate:
+#   ingress validate -c examples/compression/overrides.yaml
+#
+# Run:
+#   ingress run -c examples/compression/overrides.yaml
+#
+# Try:
+#   curl -sI -H "Host: www.example.com" \
+#     -H "Accept-Encoding: br" \
+#     http://127.0.0.1:8080/assets/tiny-icon.svg
+#   # Content-Encoding: br  (compressed even though the body is below the 1024 default)
+#   curl -sI -H "Host: www.example.com" -H "Accept-Encoding: br" \
+#     http://127.0.0.1:8080/assets/vendor/lib.js
+#   # no Content-Encoding (excluded by the rule-level exclude_paths)
+
+version: v1
+port: 8080
+
+compression:
+  enabled: true
+  algorithms: [br, zstd, gzip, deflate]
+  min_size: 1024
+
+rules:
+  - host: www.example.com
+    compression:
+      # Scalar entries are normalized to `{ match: ... }` at config load time;
+      # auto inference: `/assets/vendor/` ends with `/` -> prefix, `/healthz` -> exact.
+      exclude_paths:
+        - /assets/vendor/
+        - /healthz
+    backend:
+      service:
+        name: web.internal
+        port: 8080
+    paths:
+      - path: /assets
+        compression:
+          min_size: 0
+          algorithms: [br, zstd, gzip]
+        backend:
+          service:
+            name: assets.internal
+            port: 8080
+      - path: /downloads
+        compression:
+          enabled: false
+        backend:
+          service:
+            name: files.internal
+            port: 8080
+
+  - host: admin.example.com
+    compression:
+      enabled: false
+    backend:
+      service:
+        name: admin.internal
+        port: 8080

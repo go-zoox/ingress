@@ -23,6 +23,9 @@ features:
   - icon: ⚡
     title: 高性能
     details: 高效路由，支持缓存（内存或 Redis），以获得最佳性能。
+  - icon: 🗜️
+    title: 静态资源压缩
+    details: 按客户端协商 Brotli / Zstandard / gzip / deflate 实时压缩静态资源，缓存存 identity，正确处理 Vary / ETag。
   - icon: 🎯
     title: 灵活路由
     details: 支持精确、正则表达式和通配符主机匹配，以及基于路径的路由。

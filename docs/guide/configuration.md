@@ -476,6 +476,7 @@ Each access line uses a fixed text format (not Nginx `log_format`):
 Extra fields (space-separated `key=value`):
 
 - `cache_hit`: `0` or `1` (HTTP response cache hit)
+- `compress`: response compression outcome for requests that match the compression policy (route enabled, `GET`, static asset): `br` / `zstd` / `gzip` / `deflate` (compressed by ingress), `upstream` (upstream already compressed, passed through), `off` (policy matched but not compressed). Non-static / non-`GET` requests omit the field. See [Static asset compression](compression.md).
 - `waf_block`: `0` or `1` (WAF blocked this request)
 - `ban_block`: `0` or `1` (a runtime ban entry blocked this request). Independent from `waf_block`: a ban hit sets `ban_block=1` with `waf_block=0`, so operational bans are distinguishable from config-level WAF blocks.
 - `real_ip`: `X-Real-IP`, else client address; `-` when unavailable

@@ -20,6 +20,7 @@ Several files **mix explicit `backend.type` and omission on purpose** (for examp
 | `connect-proxy/` | HTTPS forward proxy: CONNECT + HTTP absolute-form, dedicated upstream, ACL and limits |
 | `ssl-tls/` | HTTPS, certs, global redirect |
 | `advanced/` | Regex hosts, rewrites, health, **`service.mode`**, **`backend.cache`** (+ optional **`skip_vary`**), Redis |
+| `compression/` | Static-asset response compression — `br` / `zstd` / `gzip` / `deflate` negotiation, global + rule + path overrides |
 | `redirect/` | Backend redirects, path regex, `duration`/`preserve_request` status codes |
 | `handler/` | **`backend.handler`** — `static_response`, `file_server`, `templates`, `script` |
 | `waf/` | IP lists, custom signatures, `rules[].waf` overlays |

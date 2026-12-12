@@ -23,6 +23,9 @@ features:
   - icon: ⚡
     title: High Performance
     details: Efficient routing with caching support (in-memory or Redis) for optimal performance.
+  - icon: 🗜️
+    title: Static Asset Compression
+    details: On-the-fly Brotli / Zstandard / gzip / deflate negotiation for static assets, with cache-aware identity storage and correct Vary / ETag handling.
   - icon: 🎯
     title: Flexible Routing
     details: Support for exact, regex, and wildcard host matching with path-based routing.

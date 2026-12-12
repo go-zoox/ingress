@@ -49,6 +49,7 @@ export default defineConfig({
                 { text: 'SSL/TLS', link: '/guide/ssl-tls' },
                 { text: 'Health Checks', link: '/guide/health-checks' },
                 { text: 'Caching', link: '/guide/caching' },
+                { text: 'Compression', link: '/guide/compression' },
                 { text: 'Rewriting', link: '/guide/rewriting' }
               ]
             }
@@ -70,6 +71,7 @@ export default defineConfig({
                 { text: 'Maintenance', link: '/examples/maintenance' },
                 { text: 'Scenarios', link: '/examples/scenarios' },
                 { text: 'Security headers', link: '/examples/security-headers' },
+                { text: 'Compression', link: '/examples/compression' },
                 { text: 'Admin Console', link: '/examples/admin-console' },
                 { text: 'Admin Auth & RBAC', link: '/examples/admin-auth' },
                 { text: 'Scheduled Jobs', link: '/examples/jobs' },
@@ -120,6 +122,7 @@ export default defineConfig({
                 { text: 'SSL/TLS', link: '/zh/guide/ssl-tls' },
                 { text: '健康检查', link: '/zh/guide/health-checks' },
                 { text: '缓存', link: '/zh/guide/caching' },
+                { text: '静态资源压缩', link: '/zh/guide/compression' },
                 { text: '重写', link: '/zh/guide/rewriting' }
               ]
             }
@@ -141,6 +144,7 @@ export default defineConfig({
                 { text: '维护模式', link: '/zh/examples/maintenance' },
                 { text: '运行场景', link: '/zh/examples/scenarios' },
                 { text: '安全响应头', link: '/zh/examples/security-headers' },
+                { text: '静态资源压缩', link: '/zh/examples/compression' },
                 { text: 'Admin 控制台', link: '/zh/examples/admin-console' },
                 { text: 'Admin 认证与 RBAC', link: '/zh/examples/admin-auth' },
                 { text: '定时任务', link: '/zh/examples/jobs' },

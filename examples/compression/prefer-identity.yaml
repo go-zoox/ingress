@@ -1,0 +1,44 @@
+# Compression: `upstream_accept_encoding: prefer_identity` (+ response cache).
+#
+# Default is `passthrough`: the client Accept-Encoding is forwarded to the upstream
+# unchanged, so when the upstream compresses with gzip the body is passed through
+# byte-for-byte (no double compression, no CPU cost) — but br/zstd never get a chance
+# because the upstream already chose an encoding.
+#
+# `prefer_identity` sends `Accept-Encoding: identity` to the upstream for requests that
+# match the static-asset policy, so the identity body comes back and this ingress picks
+# the best encoding for the client (`br` / `zstd` included).
+#
+# The same file pairs it with `backend.cache`: the cache always stores the identity body
+# and compresses on the way out, so one cached entry serves every client encoding.
+#
+# Validate:
+#   ingress validate -c examples/compression/prefer-identity.yaml
+#
+# Run:
+#   ingress run -c examples/compression/prefer-identity.yaml
+#
+# Try:
+#   curl -sI -H "Host: static.example.com" \
+#     -H "Accept-Encoding: zstd, br, gzip" \
+#     http://127.0.0.1:8080/static/main.js
+#   # Content-Encoding: zstd
+#   # Vary: Accept-Encoding
+
+version: v1
+port: 8080
+
+compression:
+  enabled: true
+  algorithms: [br, zstd, gzip, deflate]
+  upstream_accept_encoding: prefer_identity
+
+rules:
+  - host: static.example.com
+    backend:
+      service:
+        name: static.internal
+        port: 8080
+      cache:
+        enabled: true
+        ttl: 300

@@ -1,0 +1,43 @@
+# Static-asset compression (`compression`): global baseline.
+#
+# What it does:
+#   - compresses GET responses whose request path ends in a static extension
+#     (`.html`, `.css`, `.js`, `.json`, `.svg`, ...)
+#   - negotiates `br` / `zstd` / `gzip` / `deflate` from the client Accept-Encoding
+#   - never touches already-compressed upstream responses, Range requests or HEAD
+#   - skips bodies smaller than `min_size` (when Content-Length is known)
+#
+# Validate:
+#   ingress validate -c examples/compression/basic.yaml
+#
+# Run (point the upstream at a service that serves your static site):
+#   ingress run -c examples/compression/basic.yaml
+#
+# Try:
+#   curl -sI -H "Host: app.example.com" \
+#     -H "Accept-Encoding: br, gzip" \
+#     http://127.0.0.1:8080/assets/app.css
+#   # Content-Encoding: br
+#   # Vary: Accept-Encoding
+
+version: v1
+# Listen port: use `port` here or override at runtime (`PORT=9999`). `curl` must use the same port.
+port: 8080
+
+compression:
+  enabled: true
+  # Server preference order. Only used as a tie-break: the client `q` value wins.
+  algorithms: [br, zstd, gzip, deflate]
+  levels:
+    br: 4
+    zstd: 3
+    gzip: 5
+    deflate: 5
+  min_size: 1024
+
+rules:
+  - host: app.example.com
+    backend:
+      service:
+        name: app.internal
+        port: 8080
