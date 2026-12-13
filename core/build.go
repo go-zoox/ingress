@@ -843,6 +843,13 @@ func (c *core) build() error {
 				return
 			}
 
+			// The client is already gone (SSE/streaming disconnect, canceled
+			// navigation): nobody can consume an error page and the upstream did
+			// nothing wrong, so do not log it as an upstream failure.
+			if proxyErrorIgnorable(err) {
+				return
+			}
+
 			status := proxyRuntimeErrorStatus(err)
 			kind := proxyErrorKind(err)
 			attempt := proxyAttemptFromContext(ctx)

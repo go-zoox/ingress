@@ -427,6 +427,14 @@ func proxyRuntimeErrorStatus(err error) int {
 	return http.StatusBadGateway
 }
 
+// proxyErrorIgnorable reports transport errors that must not be turned into an
+// ingress error page nor counted as an upstream failure: the client went away
+// (SSE / streaming disconnect, browser navigation, canceled request), so the
+// error says nothing about the upstream.
+func proxyErrorIgnorable(err error) bool {
+	return errors.Is(err, context.Canceled)
+}
+
 func shouldUseWAFErrorPage(status int, contentType, body string) bool {
 	if status != http.StatusForbidden {
 		return false

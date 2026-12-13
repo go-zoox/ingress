@@ -71,6 +71,8 @@ Retries are deliberately conservative:
 
 Retried failures are classified in the access log and metrics, so a flapping upstream is still visible even when the retry rescued the request.
 
+Protocol upgrades fail like any other request until the switch succeeds: a WebSocket/h2c request whose upstream is unreachable gets the mapped error page (**503** for connection refused, **502** otherwise). Error pages are skipped only once the connection has actually been hijacked, and client cancellations (SSE/streaming disconnects) are ignored so they do not pollute the failure counters.
+
 ## Access log
 
 Upstream runtime failures that previously produced only a plain-text body now emit a normal access-log line with the mapped status and `upstream_status=<status>` / `upstream_response_length=-1`, so they show up in admin metrics and log filters.

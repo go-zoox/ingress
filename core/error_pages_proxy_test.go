@@ -251,3 +251,26 @@ func TestBuild_UpstreamOwn503_PassedThroughUnchanged(t *testing.T) {
 		t.Fatalf("origin body must be passed through unchanged, got %q", body)
 	}
 }
+
+// Client-side cancellations (SSE disconnect, aborted navigation) must not be
+// reported as upstream failures nor rendered as an error page.
+func TestProxyErrorIgnorable(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"canceled", context.Canceled, true},
+		{"wrapped canceled", fmt.Errorf("proxy: %w", context.Canceled), true},
+		{"deadline exceeded", context.DeadlineExceeded, false},
+		{"connection refused", errors.New("dial tcp 127.0.0.1:9: connect: connection refused"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proxyErrorIgnorable(tc.err); got != tc.want {
+				t.Fatalf("proxyErrorIgnorable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
