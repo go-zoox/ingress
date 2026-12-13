@@ -25,6 +25,12 @@ type accessLogMeta struct {
 	UpstreamStatus         int
 	UpstreamResponseLength int64
 	UpstreamResponseTime   time.Duration
+	// UpstreamAttempt is the 1-based upstream attempt that produced this log
+	// line; only logged when a retry happened (attempt > 1).
+	UpstreamAttempt int
+	// UpstreamError classifies the upstream transport failure
+	// (connection_reset, connection_refused, timeout, dns_not_found, ...).
+	UpstreamError string
 }
 
 func formatAccessLog(req *http.Request, host, target, method, path, proto string, status int, dur time.Duration, meta accessLogMeta) string {
@@ -147,6 +153,12 @@ func buildAccessLogExtraFields(req *http.Request, meta accessLogMeta) string {
 	}
 	if meta.AuthSkip {
 		line += " auth_skip=1"
+	}
+	if meta.UpstreamAttempt > 1 {
+		line += fmt.Sprintf(" upstream_attempt=%d", meta.UpstreamAttempt)
+	}
+	if meta.UpstreamError != "" {
+		line += " upstream_error=" + accessLogFieldValue(meta.UpstreamError)
 	}
 	if meta.Compression != "" {
 		line += " compress=" + accessLogFieldValue(meta.Compression)

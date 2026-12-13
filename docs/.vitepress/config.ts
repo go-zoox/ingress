@@ -50,6 +50,7 @@ export default defineConfig({
                 { text: 'Health Checks', link: '/guide/health-checks' },
                 { text: 'Caching', link: '/guide/caching' },
                 { text: 'Compression', link: '/guide/compression' },
+                { text: 'Error Pages', link: '/guide/error-pages' },
                 { text: 'Rewriting', link: '/guide/rewriting' }
               ]
             }
@@ -123,6 +124,7 @@ export default defineConfig({
                 { text: '健康检查', link: '/zh/guide/health-checks' },
                 { text: '缓存', link: '/zh/guide/caching' },
                 { text: '静态资源压缩', link: '/zh/guide/compression' },
+                { text: '错误页', link: '/zh/guide/error-pages' },
                 { text: '重写', link: '/zh/guide/rewriting' }
               ]
             }

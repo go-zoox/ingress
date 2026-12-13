@@ -612,23 +612,29 @@ func (c *core) build() error {
 		if err != nil {
 			c.app.Logger().Errorf("check dns error (service=%s host=%s path=%s): %s", serviceIns.Name, hostname, path, err)
 
-			// exact service specify
-			if matchedRule.HostType == hostTypeExact {
-				c.writeErrorPage(ctx, http.StatusServiceUnavailable, secProf, ErrorPageDetail{
+			// Classify by the lookup error itself, not by the matched rule's
+			// host type. A name that does not exist (the upstream service was
+			// removed / never deployed) is a routing miss and must answer 404;
+			// a name that exists but cannot be resolved right now (resolver
+			// outage, timeout, SERVFAIL) is a service availability problem and
+			// answers 503. Exact hosts and the fallback rule hit removed
+			// services just as often as wildcard/regex rules do, so the old
+			// host-type split inverted the two cases.
+			if service.IsNotFound(err) {
+				c.writeErrorPage(ctx, http.StatusNotFound, secProf, ErrorPageDetail{
 					Hostname: hostname,
 					Path:     path,
 					Method:   method,
-					Reason:   err.Error(),
+					Reason:   fmt.Sprintf("Service: %s · %s", serviceIns.Name, err.Error()),
 				})
 				return false, true, nil
 			}
 
-			// regular expression service specify, maybe the service is not found
-			c.writeErrorPage(ctx, http.StatusNotFound, secProf, ErrorPageDetail{
+			c.writeErrorPage(ctx, http.StatusServiceUnavailable, secProf, ErrorPageDetail{
 				Hostname: hostname,
 				Path:     path,
 				Method:   method,
-				Reason:   fmt.Sprintf("Service: %s · %s", serviceIns.Name, err.Error()),
+				Reason:   err.Error(),
 			})
 			return false, true, nil
 		}
@@ -819,9 +825,52 @@ func (c *core) build() error {
 				UpstreamStatus:         res.StatusCode,
 				UpstreamResponseLength: upstreamResponseLength,
 				UpstreamResponseTime:   upstreamDuration,
+				UpstreamAttempt:        proxyAttemptFromContext(ctx),
 			})
 
 			return nil
+		}
+
+		// Runtime proxy failures (dial/DNS errors, connection refused, dial or
+		// response timeouts, TLS handshake failures, plugin errors) never travel
+		// back through the middleware chain: go-zoox/proxy reports them through
+		// OnError, whose default writes a bare text body ("Service Unavailable"
+		// on connection refused, a plain 502 for everything else). Render the
+		// configured ingress error page instead, so a down upstream looks like
+		// the 404/503 pages produced everywhere else in ingress.
+		cfg.OnError = func(err error, _ http.ResponseWriter, _ *http.Request) {
+			if err == nil {
+				return
+			}
+
+			status := proxyRuntimeErrorStatus(err)
+			kind := proxyErrorKind(err)
+			attempt := proxyAttemptFromContext(ctx)
+			ctx.Logger.Errorf("[proxy] upstream error (host=%s path=%s target=%s status=%d attempt=%d kind=%s): %s", hostname, path, serviceIns.Target(), status, attempt, kind, err)
+
+			// The response has already started (e.g. a hijacked websocket), so
+			// no error page can be rendered anymore.
+			if ctx.Writer.Written() {
+				return
+			}
+
+			// Protocol upgrades (WebSocket/h2c) cannot consume an HTML error page;
+			// failing the connection is the only response such clients understand.
+			if isUpgradeRequest(ctx.Request) {
+				c.logUpstreamFailure(ctx, hostname, serviceIns.Target(), method, path, status, kind, attempt, ipAllowBypass, authSkip, proxyStart)
+				return
+			}
+
+			c.writeErrorPage(ctx, status, secProf, ErrorPageDetail{
+				Hostname: hostname,
+				Path:     path,
+				Method:   method,
+				Reason:   err.Error(),
+			})
+
+			// Upstream failures used to be invisible in the access log (and thus
+			// in the metrics rollup); record them like any other request.
+			c.logUpstreamFailure(ctx, hostname, serviceIns.Target(), method, path, status, kind, attempt, ipAllowBypass, authSkip, proxyStart)
 		}
 
 		return

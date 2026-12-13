@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"net"
 )
@@ -27,4 +28,24 @@ func (s *Service) CheckDNS() (ips []string, err error) {
 	// }
 
 	return net.LookupHost(s.Name)
+}
+
+// IsNotFound reports whether err means the service name does not exist
+// (NXDOMAIN) as opposed to a transient resolver failure (timeout, SERVFAIL,
+// no DNS server reachable, ...).
+//
+// The distinction drives the HTTP status of a failed lookup: a name that
+// never existed is a routing/not-found error (404), while a name that exists
+// but cannot be resolved right now is a service availability error (503).
+func IsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsNotFound
+	}
+
+	return false
 }

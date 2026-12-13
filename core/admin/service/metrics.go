@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	ingcore "github.com/go-zoox/ingress/core"
 	coresvc "github.com/go-zoox/ingress/core/service"
 )
 
@@ -43,12 +44,19 @@ type OverviewMetrics struct {
 	// callback failures, session trims). Always present so a dashboard can alert
 	// on "SSO loop" without log parsing.
 	AuthOAuth2 *coresvc.OAuth2Metrics `json:"auth_oauth2,omitempty"`
+	// ProxyUpstream exposes the process-level upstream failure/retry counters
+	// (reset, refused, timeout, DNS, ...). Always present so a dashboard can
+	// alert on a flapping upstream/tunnel without log parsing.
+	ProxyUpstream *ingcore.ProxyMetrics `json:"proxy_upstream,omitempty"`
 }
 
-// withOAuth2Metrics attaches the OAuth2 counters to an overview snapshot.
+// withOAuth2Metrics attaches the process-level auth and upstream counters to an
+// overview snapshot.
 func withOAuth2Metrics(out OverviewMetrics) OverviewMetrics {
 	m := coresvc.GetOAuth2Metrics()
 	out.AuthOAuth2 = &m
+	p := ingcore.GetProxyMetrics()
+	out.ProxyUpstream = &p
 	return out
 }
 

@@ -50,3 +50,20 @@ func buildAccessMetricsEvent(req *http.Request, host, target, method, path strin
 		WAFBlock:           meta.WAFBlock,
 	}
 }
+
+// logUpstreamFailure emits the access log line for a request that failed in the
+// upstream stage (go-zoox/proxy OnError), regardless of whether an error page
+// could still be rendered. Keeping it here (instead of build.go) keeps the
+// upstream_attempt / upstream_error fields on every failure line.
+func (c *core) logUpstreamFailure(ctx *zoox.Context, host, target, method, path string, status int, kind string, attempt int, ipAllowBypass, authSkip bool, startedAt time.Time) {
+	elapsed := time.Since(startedAt)
+	c.logAccess(ctx, host, target, method, path, ctx.Request.Proto, status, elapsed, accessLogMeta{
+		IPAllowBypass:          ipAllowBypass,
+		AuthSkip:               authSkip,
+		UpstreamStatus:         status,
+		UpstreamResponseLength: -1,
+		UpstreamResponseTime:   elapsed,
+		UpstreamAttempt:        attempt,
+		UpstreamError:          kind,
+	})
+}

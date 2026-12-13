@@ -1,11 +1,15 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/go-zoox/ingress/core/security"
 	"github.com/go-zoox/proxy"
@@ -350,9 +354,15 @@ func (c *core) ingressProxy(fn func(ctx *zoox.Context, cfg *middleware.ProxyConf
 
 		if next {
 			ctx.Next()
-		} else {
-			zoox.WrapH(proxy.New(&cfg.Config))(ctx)
+			return
 		}
+
+		// Upstream failures are retried once when nothing has reached the client
+		// yet (see core/proxy_retry.go); the original OnError handler set by the
+		// service branch renders the error page and logs the final failure.
+		state := &proxyRunState{Attempt: 1}
+		ctx.Request = withProxyRunState(ctx.Request, state)
+		c.serveUpstreamProxyWithRetry(ctx, &cfg.Config)
 	}
 }
 
@@ -363,6 +373,58 @@ func (c *core) writeProxyErrorResponse(ctx *zoox.Context, status int, body strin
 		return
 	}
 	ctx.HTML(status, body)
+}
+
+// proxyRuntimeErrorStatus maps a go-zoox/proxy runtime failure to the closest
+// ingress error status.
+//
+// go-zoox/proxy reports transport failures through OnError; without a handler it
+// writes a bare text body ("Service Unavailable" on connection refused, 502
+// otherwise). Mapping the error to an HTTP status lets ingress render the same
+// configured error page it uses for routing and DNS failures, instead of leaking
+// a plain-text body.
+func proxyRuntimeErrorStatus(err error) int {
+	if err == nil {
+		return http.StatusBadGateway
+	}
+
+	// Errors explicitly raised through proxy.HTTPError already carry a status.
+	var httpErr *proxy.HTTPError
+	if errors.As(err, &httpErr) {
+		if status := httpErr.Status(); status >= 400 && status <= 599 {
+			return status
+		}
+	}
+
+	// Upstream name resolution at dial time: a name that does not exist is a
+	// routing miss (404), a transient resolver failure means the service is
+	// currently unavailable (503). Mirrors the CheckDNS handling in build().
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		if dnsErr.IsNotFound {
+			return http.StatusNotFound
+		}
+		return http.StatusServiceUnavailable
+	}
+
+	// Nothing is listening on the upstream port (or the upstream refused the
+	// connection): the service is down or restarting -> 503.
+	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+		return http.StatusServiceUnavailable
+	}
+
+	// The upstream did not answer within the configured deadline.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return http.StatusGatewayTimeout
+	}
+
+	// Everything else (broken TLS handshake, truncated response, unsupported
+	// scheme, plugin error, ...) is a bad gateway.
+	return http.StatusBadGateway
 }
 
 func shouldUseWAFErrorPage(status int, contentType, body string) bool {
