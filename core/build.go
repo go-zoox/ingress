@@ -854,13 +854,10 @@ func (c *core) build() error {
 				return
 			}
 
-			// Protocol upgrades (WebSocket/h2c) cannot consume an HTML error page;
-			// failing the connection is the only response such clients understand.
-			if isUpgradeRequest(ctx.Request) {
-				c.logUpstreamFailure(ctx, hostname, serviceIns.Target(), method, path, status, kind, attempt, ipAllowBypass, authSkip, proxyStart)
-				return
-			}
-
+			// Protocol upgrade failures before the hijack (dial errors, upstream
+			// refusing the switch) are normal HTTP responses: render the error
+			// page too. Once hijacked, Written() is true and nothing is written
+			// (zoox's ResponseWriter.Hijack marks the response as started).
 			c.writeErrorPage(ctx, status, secProf, ErrorPageDetail{
 				Hostname: hostname,
 				Path:     path,

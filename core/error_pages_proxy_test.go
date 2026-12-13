@@ -168,6 +168,31 @@ func TestBuild_UpstreamConnectionRefused_Renders503ErrorPage(t *testing.T) {
 	}
 }
 
+// A protocol upgrade (WebSocket) whose upstream cannot be reached must answer
+// with a real HTTP error. Skipping the error page for upgrade requests used to
+// leave the client with an empty 200 response.
+func TestBuild_UpgradeRequestUpstreamFailure_Renders503ErrorPage(t *testing.T) {
+	cfg := proxyFailureConfig("ws-down.example.com", "127.0.0.1", 1)
+	ins := mustBuildIngressCore(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://ws-down.example.com/socket", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	rec := serveIngressRequest(ins, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for an upgrade request with a dead upstream, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, errorPageHTMLContentType) {
+		t.Fatalf("expected HTML error page, got Content-Type %q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), "<!DOCTYPE html>") {
+		t.Fatalf("expected a rendered error page, got body %q", rec.Body.String())
+	}
+}
+
 // API clients asking for JSON keep getting JSON, but now through the same
 // error page pipeline (status/message envelope instead of raw text).
 func TestBuild_UpstreamConnectionRefused_JSONNegotiated(t *testing.T) {
