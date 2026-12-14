@@ -553,6 +553,15 @@ func (c *core) build() error {
 						c.writeOAuth2LoopBreakerPage(ctx, secProf, pageDetail, loopErr)
 						return false, true, nil
 					}
+					// API/XHR callers get 401 JSON instead of a 302 to the IdP:
+					// fetch() silently follows redirects, so a single-page app
+					// would otherwise keep its page, retry its API calls and mint
+					// a fresh OAuth state on every attempt (authorization loop).
+					var apiErr *service.OAuth2APIUnauthorizedError
+					if errors.As(err, &apiErr) {
+						c.writeOAuth2APIUnauthorized(ctx, secProf, pageDetail)
+						return false, true, nil
+					}
 					c.app.Logger().Warnf("oauth2 authentication failed for host: %s: %s", hostname, err)
 					setUnauthorizedChallenge(ctx, serviceIns)
 					c.writeErrorPage(ctx, http.StatusUnauthorized, secProf, pageDetail)
@@ -580,6 +589,11 @@ func (c *core) build() error {
 							}
 							ctx.SetHeader(service.OAuth2AuthLoopHeader, "1")
 							c.writeOAuth2LoopBreakerPage(ctx, secProf, pageDetail, loopErr)
+							return false, true, nil
+						}
+						var apiErr *service.OAuth2APIUnauthorizedError
+						if errors.As(err, &apiErr) {
+							c.writeOAuth2APIUnauthorized(ctx, secProf, pageDetail)
 							return false, true, nil
 						}
 						c.app.Logger().Warnf("oidc authentication failed for host: %s: %s", hostname, err)

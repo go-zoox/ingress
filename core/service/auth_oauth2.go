@@ -119,11 +119,70 @@ func (s *Service) ValidateOAuth2(ctx *zoox.Context) (redirected bool, err error)
 	return s.beginOAuth2Login(ctx, &cfg, ctx.Request.URL.String())
 }
 
+// OAuth2APIUnauthorizedError tells the proxy to answer 401 JSON instead of
+// starting an authorization-code redirect. See isOAuth2APIRequest.
+type OAuth2APIUnauthorizedError struct{}
+
+func (e *OAuth2APIUnauthorizedError) Error() string {
+	return "oauth2: authentication required for api request"
+}
+
+// isOAuth2APIRequest reports whether an unauthenticated request must be
+// answered with 401 JSON rather than a 302 to the identity provider.
+//
+// A fetch()/XHR silently follows the 302, ends up on the HTML login page (or
+// fails with a cross-origin error), and the single-page app keeps running and
+// retrying its API calls. Every retry minted a new OAuth state and another
+// /authorize request — the "authorization loop" incident. Browser navigations
+// (top-level page loads and iframe/frame/embed/object navigations) keep the
+// redirect flow. Requests carrying no Accept and no Fetch Metadata hint keep
+// the legacy redirect behavior so non-browser clients and httptest requests
+// are unaffected.
+func isOAuth2APIRequest(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	if dest := strings.TrimSpace(req.Header.Get("Sec-Fetch-Dest")); dest != "" {
+		switch strings.ToLower(dest) {
+		case "document", "iframe", "frame", "embed", "object":
+			return false
+		}
+		return true
+	}
+	if mode := strings.TrimSpace(req.Header.Get("Sec-Fetch-Mode")); mode != "" {
+		return !strings.EqualFold(mode, "navigate")
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Header.Get("X-Requested-With")), "XMLHttpRequest") {
+		return true
+	}
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return true
+	}
+	accept := strings.ToLower(strings.TrimSpace(req.Header.Get("Accept")))
+	if accept == "" {
+		return false
+	}
+	// Browsers that predate Fetch Metadata still send an HTML Accept on
+	// navigations. Anything else (application/json, */*, text/event-stream,
+	// ...) is an API client.
+	if strings.Contains(accept, "text/html") && !strings.Contains(accept, "application/json") {
+		return false
+	}
+	return true
+}
+
 // beginOAuth2Login sends an unauthenticated browser to the identity provider.
 // Every redirect to the provider goes through here — the initial challenge as well
 // as the restart after an interrupted or stale callback — so the loop breaker sees
 // all of them and a broken login can never bounce forever.
 func (s *Service) beginOAuth2Login(ctx *zoox.Context, cfg *OAuth2Auth, originalURL string) (redirected bool, err error) {
+	// API/XHR callers cannot follow a login redirect: answer 401 JSON instead of
+	// redirecting. Run this before the loop breaker so API traffic neither
+	// consumes nor trips the navigation budget.
+	if isOAuth2APIRequest(ctx.Request) {
+		return false, &OAuth2APIUnauthorizedError{}
+	}
+
 	// Bound repeated redirects before building another one.
 	if err := s.checkOAuth2LoopBreaker(ctx, cfg); err != nil {
 		return false, err

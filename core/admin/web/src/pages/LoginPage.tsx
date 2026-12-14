@@ -5,7 +5,7 @@ import { PageLoading } from '../components/PageLoading'
 import { useAuth } from '../context/AuthContext'
 
 export function LoginPage() {
-  const { loading, config, login, refresh, startOAuth } = useAuth()
+  const { loading, config, error, login, refresh, startOAuth } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
   const [username, setUsername] = useState('admin')
@@ -22,15 +22,36 @@ export function LoginPage() {
       : '/'
 
   useEffect(() => {
-    if (loading || !config) return
+    if (loading || !config || error) return
     if (config.type === 'none' || config.authenticated) return
     if (config.type === 'oauth') {
       startOAuth(from)
     }
-  }, [loading, config, from, startOAuth])
+  }, [loading, config, error, from, startOAuth])
 
-  if (loading || !config) {
+  if (loading) {
     return <PageLoading label="正在加载登录配置…" />
+  }
+
+  if (error) {
+    return (
+      <div className="login-page">
+        <div className="login-card panel">
+          <div className="login-brand">
+            <h1>Ingress Console</h1>
+            <p>无法加载登录配置</p>
+          </div>
+          <p className="err">{error}</p>
+          <button type="button" className="btn btn-primary login-submit" onClick={() => void refresh()}>
+            重试
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (!config) {
+    return <PageLoading label="正在跳转到登录页…" />
   }
 
   if (config.type === 'none' || config.authenticated) {

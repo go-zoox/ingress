@@ -142,8 +142,17 @@ func TestBuild_OAuth2_LoopBreaker_SubresourceIgnored(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		ins.app.ServeHTTP(rec, req)
-		if rec.Code != http.StatusFound && rec.Code != http.StatusTemporaryRedirect {
-			t.Fatalf("favicon %d: expected a redirect, got %d", i+1, rec.Code)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("favicon %d: expected the API-style 401 (no OAuth redirect for subresources), got %d", i+1, rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != "" {
+			t.Fatalf("favicon %d: expected no redirect, got Location=%q", i+1, got)
+		}
+		if got := rec.Header().Get("Set-Cookie"); got != "" {
+			t.Fatalf("favicon %d: expected no session cookie, got %q", i+1, got)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, "authentication required") {
+			t.Fatalf("favicon %d: expected the API unauthorized body, got %q", i+1, body)
 		}
 		cookies = mergeSetCookies(cookies, rec.Result().Cookies()...)
 	}

@@ -195,7 +195,10 @@ func TestOAuth2LoopBreaker_RecoversOnFirstTripThenPages(t *testing.T) {
 }
 
 // TestOAuth2LoopBreaker_SubresourceRequestsDoNotCount verifies that favicon,
-// static assets and API/JSON requests never consume the breaker budget: the old
+// static assets and API/JSON requests never consume the breaker budget and
+// never receive an OAuth redirect at all: a fetch/XHR hitting an unauthenticated
+// ingress must be rejected as an API request instead of being bounced through
+// the IdP (the bounce is what used to feed the endless authorize loop). The old
 // v1.26.1 counter counted the favicon of the 401 page itself, so two retries
 // tripped it.
 func TestOAuth2LoopBreaker_SubresourceRequestsDoNotCount(t *testing.T) {
@@ -215,13 +218,19 @@ func TestOAuth2LoopBreaker_SubresourceRequestsDoNotCount(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		for _, tc := range targets {
 			rec, err := serveOAuth2WithHeaders(t, svc, tc.url, tc.headers, browserCookies(cookies)...)
-			if err != nil {
-				t.Fatalf("subresource %s: unexpected error: %v", tc.url, err)
+			var apiErr *OAuth2APIUnauthorizedError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("subresource %s: expected an API unauthorized rejection, got err=%v rec=%d", tc.url, err, rec.Code)
 			}
-			if rec.Code != http.StatusFound {
-				t.Fatalf("subresource %s: expected a redirect, got %d", tc.url, rec.Code)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("subresource %s: expected 401, got %d", tc.url, rec.Code)
 			}
-			cookies = appendUniqueCookies(cookies, rec.Result().Cookies()...)
+			if loc := rec.Header().Get("Location"); loc != "" {
+				t.Fatalf("subresource %s: expected no Location header, got %q", tc.url, loc)
+			}
+			if set := rec.Header().Get("Set-Cookie"); set != "" {
+				t.Fatalf("subresource %s: expected no Set-Cookie, got %q", tc.url, set)
+			}
 		}
 	}
 

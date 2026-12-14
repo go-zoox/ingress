@@ -1,5 +1,6 @@
 import { normalizeBanRow, normalizeBanRows } from '../lib/wafBan'
 import type { BanCreateInput, WAFBanPreview, WAFBanRow } from '../lib/wafBan'
+import { notifyAuthenticationRequired } from '../lib/authChallenge'
 
 export type { WAFBanRow, WAFBanPreview, BanCreateInput }
 
@@ -9,15 +10,54 @@ type ApiEnvelope<T> = {
   result: T
 }
 
+/**
+ * ApiError carries the HTTP status (and whether the body was a non-JSON page)
+ * so the auth layer can tell "session gone" (401) apart from a plain failure.
+ */
+export class ApiError extends Error {
+  readonly status: number
+  readonly nonJson: boolean
+  readonly body: string
+
+  constructor(message: string, status: number, body = '', nonJson = false) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.body = body
+    this.nonJson = nonJson
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   if (!headers.has('Content-Type') && init?.body) {
     headers.set('Content-Type', 'application/json')
   }
   const res = await fetch(`/api/v1${path}`, { ...init, headers, credentials: 'include' })
-  const data = (await res.json()) as ApiEnvelope<T>
-  if (!res.ok || data.code >= 400) {
-    throw new Error(data.message || res.statusText)
+  const text = await res.text()
+  let data: ApiEnvelope<T> | null = null
+  try {
+    data = text ? (JSON.parse(text) as ApiEnvelope<T>) : null
+  } catch {
+    data = null
+  }
+  if (!res.ok) {
+    if (res.status === 401 && path !== '/auth/login' && path !== '/auth/logout') {
+      // The gateway (or the admin auth middleware) says the session is gone.
+      // Let the auth layer decide how to navigate — never let the SPA keep
+      // polling against a login challenge.
+      notifyAuthenticationRequired()
+    }
+    throw new ApiError(data?.message || res.statusText || `HTTP ${res.status}`, res.status, text)
+  }
+  if (!data) {
+    // Not an API envelope: typically the HTML login page reached after a fetch
+    // silently followed a login redirect. Report it so the auth layer can
+    // navigate the whole page instead of looping in the background.
+    throw new ApiError('Unexpected non-JSON response from server', res.status, text, true)
+  }
+  if (data.code >= 400) {
+    throw new ApiError(data.message || res.statusText, res.status, text)
   }
   return data.result
 }
