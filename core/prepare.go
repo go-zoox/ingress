@@ -75,6 +75,10 @@ func (c *core) prepare() error {
 		return fmt.Errorf("compile auth.exclude_paths: %w", err)
 	}
 
+	if err := compileAllRequestHeadersRemove(c.cfg); err != nil {
+		return fmt.Errorf("compile request.headers_remove: %w", err)
+	}
+
 	c.wafByRuleIdx, c.wafFallback, err = waf.CompileIngress(c.cfg.WAF, c.cfg.Rules)
 	if err != nil {
 		return fmt.Errorf("compile waf: %w", err)

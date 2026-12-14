@@ -36,7 +36,7 @@ func servicePopulated(s service.Service) bool {
 	if s.StripPrefix {
 		return true
 	}
-	if len(s.Request.Path.Rewrites) > 0 || len(s.Request.Headers) > 0 || len(s.Request.Query) > 0 {
+	if len(s.Request.Path.Rewrites) > 0 || len(s.Request.Headers) > 0 || len(s.Request.RemoveHeaders) > 0 || len(s.Request.Query) > 0 {
 		return true
 	}
 	if s.Request.Delay != 0 || s.Request.Timeout != 0 {

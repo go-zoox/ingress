@@ -7,5 +7,9 @@ func (s *Service) Validate() error {
 		return fmt.Errorf("service name is required")
 	}
 
+	if _, err := CompileRequestHeadersRemove(s.Request.Headers, s.Request.RemoveHeaders); err != nil {
+		return err
+	}
+
 	return nil
 }

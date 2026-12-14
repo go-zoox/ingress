@@ -91,6 +91,8 @@ rules:
 |------|------|------|--------|
 | `trust_proxy` | bool | 生成出站转发头时是否信任入站 `X-Forwarded-*`（`X-Forwarded-For/Proto/Host/Port/Target`） | `false` |
 
+`trust_proxy` 只决定转发头如何生成；如果希望上游完全收不到其中某些头，请把它们写进 [`request.headers_remove`](/zh/guide/rewriting#删除请求头)。
+
 ### 维护（`maintenance` / `rules[].backend.service.maintenance`）
 
 在路由匹配与 WAF 之后判定；于重定向 / Handler / 上游之前返回 **503**。详见 [维护模式](maintenance.md)。
@@ -293,6 +295,8 @@ rules:
               - ^/api/v1:/api/v2
           headers:             # 附加头
             X-Custom-Header: value
+          headers_remove:      # 转发前删除的请求头名称（可选）
+            - X-Forwarded-For
           query:               # 查询参数
             key: value
           delay: 0              # 延迟（毫秒）
@@ -314,6 +318,8 @@ rules:
             body: |
               {"ok": true}
 ```
+
+**`service.request.headers_remove`** 是可选的头名称列表，在请求离开 ingress 前的最后一步删除对应请求头——此时 `request.headers` 已应用、`X-Forwarded-*` / `X-Real-IP` 也已生成——因此它是唯一能把 ingress 生成的转发头挡在上游之外的方式。执行顺序、生效范围以及与 `proxy.trust_proxy` 的交互见[重写指南 → 删除请求头](/zh/guide/rewriting#删除请求头)。
 
 ### 正向代理（`rules[].connect_proxy`）
 
@@ -446,7 +452,7 @@ Ingress 的访问日志为应用侧固定格式（非 Nginx `log_format` 配置�
 
 - `referer`：对应请求头 `Referer`，为空时为 `-`
 - `ua`：对应请求头 `User-Agent`，为空时为 `-`
-- `xff`：对应请求头 `X-Forwarded-For`，为空时为 `-`
+- `xff`：**入站**请求的 `X-Forwarded-For`，为空时为 `-`。该值在向上游转发之前记录；若该头被列入 [`request.headers_remove`](/zh/guide/rewriting#删除请求头)，上游实际收到的值可能不同，甚至完全收不到该头
 - `real_ip`：优先取请求头 `X-Real-IP`，否则回退到请求连接地址，无法获取时为 `-`
 - `tls_protocol`：TLS 协议版本（如 `TLS 1.3`），非 TLS 请求为 `-`
 - `tls_cipher`：TLS cipher suite 名称，非 TLS 请求为 `-`

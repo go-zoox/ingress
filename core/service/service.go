@@ -27,11 +27,21 @@ type Request struct {
 	Host    RequestHost       `config:"host"`
 	Path    RequestPath       `config:"path"`
 	Headers map[string]string `config:"headers"`
-	Query   map[string]string `config:"query"`
+	// RemoveHeaders lists request header names to delete just before the request
+	// is forwarded upstream. Names are case-insensitive. It runs after
+	// Request.Headers is applied and after the proxy synthesises X-Real-IP and
+	// X-Forwarded-*, so it is the only way to keep those headers away from the
+	// upstream. The canonicalised form lives in RemoveHeadersCompiled.
+	RemoveHeaders []string          `config:"headers_remove"`
+	Query         map[string]string `config:"query"`
 	// Delay is the delay in milliseconds before sending the request
 	Delay int64 `config:"delay"`
 	// Timeout is the timeout in seconds for the request
 	Timeout int64 `config:"timeout"`
+	// RemoveHeadersCompiled is the canonicalised, case-insensitively
+	// deduplicated form of RemoveHeaders, filled at prepare/validate time and
+	// not part of the YAML schema.
+	RemoveHeadersCompiled []string `config:"-"`
 }
 
 type HealthCheck struct {

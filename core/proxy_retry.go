@@ -89,6 +89,12 @@ func (c *core) serveUpstreamProxyWithRetry(ctx *zoox.Context, cfg *proxy.Config)
 	}
 
 	upstream := proxy.New(cfg)
+	// request.headers_remove is applied at the Transport boundary: it is the only
+	// hook that runs after go-zoox/proxy synthesises X-Real-IP / X-Forwarded-*
+	// from the inbound request (cf. request.headers, applied earlier in OnRequest).
+	if remove := proxyStripHeadersFromRequest(ctx.Request); len(remove) > 0 {
+		upstream.Transport = newStripRequestHeadersTransport(http.DefaultTransport, remove)
+	}
 	startedAt := time.Now()
 	for attempt := 1; attempt <= attempts; attempt++ {
 		state.Attempt = attempt

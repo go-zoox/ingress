@@ -1,0 +1,84 @@
+# request.headers_remove — delete request headers as the very last step before
+# the request leaves ingress, i.e. after request.headers is applied and after
+# go-zoox/proxy has generated X-Forwarded-* / X-Real-IP.
+#
+# Run:
+#   ingress validate -c examples/headers-remove/ingress.yaml
+#   ingress run      -c examples/headers-remove/ingress.yaml
+#
+# Upstream: an httpbin-style echo backend on http://127.0.0.1:9000, e.g.
+#   docker run --rm -p 9000:80 kennethreitz/httpbin
+#
+# Verify what the upstream receives:
+#   curl -s -H "Host: untrusted-upstream.example.com" \
+#     -H "X-Forwarded-For: 198.51.100.7" \
+#     -H "X-Real-IP: 198.51.100.7" \
+#     http://127.0.0.1:8080/headers
+#   # -> no X-Forwarded-* / X-Real-IP / Forwarded / True-Client-IP
+#   curl -s -H "Host: app.example.com" http://127.0.0.1:8080/public/headers
+#   # -> X-Forwarded-Proto / -Host / -Port are present (nothing removed there)
+
+version: v1
+port: 8080
+
+proxy:
+  # Default. trust_proxy controls how the forwarding headers are generated,
+  # but it does not sanitise client-supplied ones — use headers_remove for that.
+  trust_proxy: false
+
+rules:
+  # Route A — an upstream that must never see forwarding headers, because it
+  # would trust them (e.g. a legacy app that builds absolute URLs from
+  # X-Forwarded-Proto or audits the real client IP from X-Forwarded-For).
+  - host: untrusted-upstream.example.com
+    backend:
+      service:
+        name: 127.0.0.1
+        protocol: http
+        port: 9000
+        request:
+          headers_remove:
+            - X-Forwarded-For
+            - X-Real-IP
+            - True-Client-IP
+            - Forwarded
+            - X-Forwarded-Proto
+            - X-Forwarded-Host
+            - X-Forwarded-Port
+            - X-Forwarded-Target
+
+  # Route B — a path backend REPLACES the host-level backend instead of
+  # merging with it, so headers_remove must be repeated where it is wanted.
+  - host: app.example.com
+    backend:
+      service:
+        name: 127.0.0.1
+        protocol: http
+        port: 9000
+        request:
+          headers_remove:
+            - X-Forwarded-For
+            - X-Real-IP
+            - True-Client-IP
+    paths:
+      - path: /api
+        strip_prefix: true        # /api/headers -> /headers upstream
+        backend:
+          service:
+            name: 127.0.0.1
+            protocol: http
+            port: 9000
+            request:
+              headers_remove:     # repeated: the path backend replaces the rule backend
+                - X-Forwarded-For
+                - X-Real-IP
+                - True-Client-IP
+      - path: /public
+        strip_prefix: true
+        backend:
+          service:
+            name: 127.0.0.1
+            protocol: http
+            port: 9000
+            # no headers_remove here: this path forwards the generated
+            # X-Forwarded-* / X-Real-IP headers like any normal route

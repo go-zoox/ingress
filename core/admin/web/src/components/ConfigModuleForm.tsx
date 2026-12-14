@@ -188,7 +188,12 @@ function ProxyModuleForm({
           onChange={(v) => patchProxy((n) => setBool(n, 'trust_proxy', v))}
         />
         <p className="form-hint">
-          仅影响转发头链路（X-Forwarded-For/Proto/Host/Port/Target），不影响 WAF 或限流的 trust_proxy 配置。
+          影响 X-Forwarded-For 处理：关闭时 go-zoox/proxy 用真实客户端 IP 覆盖 XFF；开启时保留客户端传入的
+          XFF 并在末尾追加客户端 IP。X-Forwarded-Proto/Host/Port/Target 与 X-Real-IP 仍会合成。
+        </p>
+        <p className="form-hint">
+          如需完全去掉这些转发头，请在「规则 → 上游转发 → request.headers_remove」按上游逐个删除（删除发生在上游转发的最后一步）。
+          本项不影响 WAF 或限流的 trust_proxy 配置。
         </p>
       </FormSection>
     </FormGrid>

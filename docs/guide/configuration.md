@@ -109,6 +109,8 @@ Controls reverse-proxy forwarding-chain behavior.
 |-------|------|-------------|---------|
 | `trust_proxy` | bool | Trust inbound `X-Forwarded-*` when generating outbound forwarding headers (`X-Forwarded-For/Proto/Host/Port/Target`) | `false` |
 
+`trust_proxy` only controls how the forwarding headers are generated; to keep any of them away from an upstream, list them in [`request.headers_remove`](rewriting.md#removing-request-headers).
+
 ### Security headers (`security` / `rules[].security`)
 
 Profile-based HTTP security headers applied after route match. See [Security headers guide](security-headers.md).
@@ -318,6 +320,8 @@ rules:
               - ^/api/v1:/api/v2
           headers:             # Additional headers
             X-Custom-Header: value
+          headers_remove:      # Header names to delete before forwarding (optional)
+            - X-Forwarded-For
           query:               # Query parameters
             key: value
           delay: 0              # Delay in milliseconds
@@ -339,6 +343,8 @@ rules:
             body: |
               {"ok": true}
 ```
+
+**`service.request.headers_remove`** is an optional list of header **names** deleted from the outbound request as the very last step before it leaves ingress — after `request.headers` is applied and after `X-Forwarded-*` / `X-Real-IP` are generated — so it is the only way to keep those generated headers away from an upstream. See [Rewriting → Removing Request Headers](rewriting.md#removing-request-headers) for the ordering, scope, and `proxy.trust_proxy` interaction.
 
 ### Forward proxy (`rules[].connect_proxy`)
 
@@ -482,7 +488,7 @@ Extra fields (space-separated `key=value`):
 - `real_ip`: `X-Real-IP`, else client address; `-` when unavailable
 - `referer`: `Referer` header; `-` when empty
 - `ua`: `User-Agent`; `-` when empty
-- `xff`: `X-Forwarded-For`; `-` when empty (quoted when value contains spaces)
+- `xff`: `X-Forwarded-For` of the **inbound** request; `-` when empty (quoted when value contains spaces). It is captured before the upstream hop, so if the header is listed in [`request.headers_remove`](rewriting.md#removing-request-headers), the upstream may receive a different value — or none at all.
 - `tls_protocol` / `tls_cipher`: TLS names; `-` for plain HTTP
 - `upstream_status`: upstream or handler status code
 - `upstream_response_length`: bytes (`-1` when unknown)

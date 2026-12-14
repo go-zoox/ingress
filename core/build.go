@@ -704,6 +704,13 @@ func (c *core) build() error {
 
 		hostRewrite := effectiveHostRewrite(serviceIns, pathBackend, matchedRule)
 
+		// request.headers_remove: remembered on the request context and applied by
+		// the outbound Transport, i.e. after go-zoox/proxy synthesises X-Real-IP and
+		// X-Forwarded-* (see core/proxy_strip_headers.go).
+		if len(serviceIns.Request.RemoveHeadersCompiled) > 0 {
+			ctx.Request = withProxyStripHeaders(ctx.Request, serviceIns.Request.RemoveHeadersCompiled)
+		}
+
 		cfg.OnRequest = func(req, inReq *http.Request) error {
 			req.URL.Scheme = serviceIns.Protocol
 			req.URL.Host = serviceIns.Host()

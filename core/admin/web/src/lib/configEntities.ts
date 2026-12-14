@@ -29,6 +29,12 @@ import {
   validateCompressionForm,
   type CompressionLayerFormSlice,
 } from './compressionConfig'
+import {
+  hasHeadersRemoveErrors,
+  normalizeHeadersRemove,
+  validateHeadersRemove,
+  type HeadersRemoveIssue,
+} from './requestHeadersRemove'
 
 export type { AuthExcludeMatchType, AuthExcludePathForm } from './authExcludePaths'
 
@@ -223,6 +229,8 @@ export type BackendForm = {
   service_request_host_rewrite: ServiceRequestHostRewrite
   service_request_path_rewrites: string[]
   service_request_headers: StringKVForm[]
+  /** `request.headers_remove`: header NAMES deleted right before the upstream hop. */
+  service_request_headers_remove: string[]
   service_request_query: StringKVForm[]
   service_request_delay: number
   service_request_timeout: number
@@ -765,7 +773,7 @@ function kvFormToMap(rows: StringKVForm[]): Record<string, string> | undefined {
 
 function requestToForm(service: Record<string, unknown>): Pick<BackendForm,
   'service_request_host_rewrite' | 'service_request_path_rewrites' |
-  'service_request_headers' | 'service_request_query' |
+  'service_request_headers' | 'service_request_headers_remove' | 'service_request_query' |
   'service_request_delay' | 'service_request_timeout' | 'service_response_headers'
 > {
   const req = obj(service.request)
@@ -783,6 +791,7 @@ function requestToForm(service: Record<string, unknown>): Pick<BackendForm,
     service_request_host_rewrite: hostRewrite,
     service_request_path_rewrites: rewrites,
     service_request_headers: mapToKVForm(obj(req.headers)),
+    service_request_headers_remove: arr<string>(req.headers_remove).map((h) => h.trim()).filter(Boolean),
     service_request_query: mapToKVForm(obj(req.query)),
     service_request_delay: num(req.delay, 0),
     service_request_timeout: num(req.timeout, 0),
@@ -794,6 +803,7 @@ export function serviceRequestConfigured(form: BackendForm): boolean {
   if (form.service_request_host_rewrite !== 'default') return true
   if (form.service_request_path_rewrites.some((r) => r.trim())) return true
   if (form.service_request_headers.some((r) => r.key.trim())) return true
+  if ((form.service_request_headers_remove ?? []).some((h) => h.trim())) return true
   if (form.service_request_query.some((r) => r.key.trim())) return true
   if (form.service_request_delay > 0 || form.service_request_timeout > 0) return true
   if (form.service_response_headers.some((r) => r.key.trim())) return true
@@ -951,6 +961,7 @@ export function emptyBackendForm(): BackendForm {
     service_request_host_rewrite: 'default',
     service_request_path_rewrites: [],
     service_request_headers: [{ key: '', value: '' }],
+    service_request_headers_remove: [],
     service_request_query: [{ key: '', value: '' }],
     service_request_delay: 0,
     service_request_timeout: 0,
@@ -1266,6 +1277,11 @@ function buildServiceRequest(form: BackendForm): Record<string, unknown> | undef
   const headers = kvFormToMap(form.service_request_headers)
   if (headers) request.headers = headers
 
+  // Omit the key entirely when the list is empty so untouched routes do not
+  // gain `headers_remove: []` after a save.
+  const headersRemove = normalizeHeadersRemove(form.service_request_headers_remove)
+  if (headersRemove.length > 0) request.headers_remove = headersRemove
+
   const query = kvFormToMap(form.service_request_query)
   if (query) request.query = query
 
@@ -1524,6 +1540,8 @@ export function backendSummary(backend: Record<string, unknown>): string {
   const rewrites = arr<string>(obj(req.path).rewrites)
   if (rewrites.length) reqParts.push(`${rewrites.length} rewrite`)
   if (Object.keys(obj(req.headers)).length) reqParts.push('req hdr')
+  const removedHeaders = arr<string>(req.headers_remove)
+  if (removedHeaders.length) reqParts.push(`rm ${removedHeaders.length} hdr`)
   if (num(req.timeout) > 0) reqParts.push(`${num(req.timeout)}s`)
   if (reqParts.length) base += ` · ${reqParts.join(',')}`
   return base
@@ -1808,6 +1826,17 @@ export function authExcludeFormValidation(form: BackendForm): AuthExcludeValidat
   return validateEntries(form.auth_exclude_paths, authExcludeFormContext(form))
 }
 
+/**
+ * Validate `request.headers_remove` against the sibling `request.headers` KV
+ * list. Error-level issues block saving via `backendSaveDisabled`.
+ */
+export function headersRemoveFormValidation(form: BackendForm): HeadersRemoveIssue[] {
+  const siblingKeys = (form.service_request_headers ?? [])
+    .map((row) => row.key.trim())
+    .filter(Boolean)
+  return validateHeadersRemove(form.service_request_headers_remove ?? [], siblingKeys)
+}
+
 export function backendSaveDisabled(form: BackendForm): boolean {
   if (form.backend_type === 'handler') return handlerSaveDisabled(form)
   if (form.backend_type === 'redirect') return !form.redirect_url.trim()
@@ -1817,6 +1846,8 @@ export function backendSaveDisabled(form: BackendForm): boolean {
     // Error-level auth exclude issues (invalid regex, callback path, match-all,
     // duplicate, auth disabled) must not be published.
     if (hasErrorIssues(authExcludeFormValidation(form))) return true
+    // Invalid / duplicate / Host / headers-map-conflicting header removals.
+    if (hasHeadersRemoveErrors(headersRemoveFormValidation(form))) return true
   }
   return false
 }
