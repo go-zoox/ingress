@@ -87,6 +87,8 @@ admin:
 
 Access log line format matches [Configuration · Access log fields](/guide/configuration#access-log-fields). Query filters include `cache_hit`, `waf_block`, `host`, `status`, and byte `offset` for tailing.
 
+Log APIs read from the **end** of the file in bounded windows instead of loading the whole log into memory: a snapshot tail reads at most the newest **16 MiB** (at most 50,000 lines), an incremental `offset` read consumes at most **2 MiB** per request and returns the offset after the last complete line (the client keeps polling to catch up), and at most **4** log scans run concurrently. This keeps the console safe with multi-GB `access.log` / `error.log` files. Rotate logs with your usual tooling — the file transport opens logs with `O_APPEND`, so `logrotate` with `copytruncate` is safe.
+
 ## UI development
 
 For frontend work, enable dev proxy and run Vite separately:

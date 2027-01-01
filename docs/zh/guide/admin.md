@@ -87,6 +87,8 @@ admin:
 
 访问日志行格式见 [配置参考 · 访问日志字段](/zh/guide/configuration#访问日志字段)。查询支持 `cache_hit`、`waf_block`、`host`、`status` 以及按字节 `offset` 尾部读取。
 
+日志 API 从文件**尾部**按有界窗口读取，而不是把整份日志载入内存：快照 tail 最多读取末尾 **16 MiB**（最多返回 50,000 行）；按 `offset` 增量读取每次最多消费 **2 MiB**，返回最后一个完整行之后的 offset（客户端继续轮询即可追上）；同时最多 **4** 个日志扫描并发。即使 `access.log` / `error.log` 长到数 GB，控制台也不会因此 OOM。日志文件建议用常规工具轮转——文件 transport 以 `O_APPEND` 打开日志，`logrotate` 的 `copytruncate` 是安全的。
+
 ## UI 开发
 
 前端开发时开启 dev proxy 并单独跑 Vite：

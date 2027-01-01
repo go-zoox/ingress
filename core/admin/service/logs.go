@@ -1,7 +1,7 @@
 package service
 
 import (
-	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -21,15 +21,15 @@ const (
 
 // LogQuery filters log lines.
 type LogQuery struct {
-	Kind      LogKind
-	Q         string
-	Host      string
-	Path      string // access only: prefix match on request path
-	Status    string // access only: "", "2", "3", "4", "5"
-	CacheHit  string // access only: "", "0", "1"
-	WAFBlock  string // access only: "", "0", "1"
-	Limit     int
-	Offset    int64 // byte offset for incremental tail; 0 = snapshot tail
+	Kind     LogKind
+	Q        string
+	Host     string
+	Path     string // access only: prefix match on request path
+	Status   string // access only: "", "2", "3", "4", "5"
+	CacheHit string // access only: "", "0", "1"
+	WAFBlock string // access only: "", "0", "1"
+	Limit    int
+	Offset   int64 // byte offset for incremental tail; 0 = snapshot tail
 }
 
 // LogResult is the logs API payload.
@@ -102,8 +102,9 @@ func (l *Logs) TailAccess(max int) ([]string, error) {
 }
 
 // TailIngressAccess returns up to maxLines ingress access log lines, skipping
-// zoox/admin framework noise that may share the same file. Scans the whole file
-// (up to maxLogScanLines) so historical entries are not missed when the tail is noise.
+// zoox/admin framework noise that may share the same file. It scans backwards
+// from the end of the file within a bounded byte budget, so noise does not make
+// it load the whole log into memory.
 func (l *Logs) TailIngressAccess(maxLines int) ([]string, error) {
 	path := strings.TrimSpace(l.accessPath)
 	if path == "" {
@@ -112,24 +113,62 @@ func (l *Logs) TailIngressAccess(maxLines int) ([]string, error) {
 	if maxLines <= 0 {
 		maxLines = 8000
 	}
-
-	raw, err := readAllLogLines(path, maxLogScanLines)
-	if err != nil {
-		return nil, err
-	}
-	filtered := filterParsableAccessLines(raw)
-	if maxLines > 0 && len(filtered) > maxLines {
-		filtered = filtered[len(filtered)-maxLines:]
-	}
-	return filtered, nil
+	return tailFilteredLines(path, maxLines, maxLogTailScanBytes, func(line string) bool {
+		_, ok := parseAccessLine(line)
+		return ok
+	})
 }
 
-const maxLogScanLines = 500000
+const (
+	// maxLogScanLines is the line budget used by metrics window sizing.
+	maxLogScanLines = 500000
 
-func readAllLogLines(path string, maxLines int) ([]string, error) {
-	if maxLines <= 0 {
-		maxLines = maxLogScanLines
+	// maxLogTailLines caps how many lines one snapshot tail query may return.
+	maxLogTailLines = 50000
+
+	// maxLogTailScanBytes caps how many bytes are read from the end of a log
+	// file by any tail query (snapshot, filtered tail, context, distinct hosts).
+	// Admin log endpoints previously scanned the entire file into a []string,
+	// which OOM-killed the ingress container once access.log reached several GB.
+	maxLogTailScanBytes = 16 << 20 // 16 MiB
+
+	// maxLogIncrementalBytes caps one offset-based incremental read. The caller
+	// receives the offset after the last complete line and catches up on the
+	// next poll instead of reading an unbounded amount in one request.
+	maxLogIncrementalBytes = 2 << 20 // 2 MiB
+
+	// maxLogReadConcurrency bounds how many log scans run at the same time so
+	// parallel admin tabs cannot multiply the per-request memory budget.
+	maxLogReadConcurrency = 4
+)
+
+var logReadSlots = make(chan struct{}, maxLogReadConcurrency)
+
+// acquireLogReadSlot blocks until a log scan slot is free and returns the
+// release function. Callers must invoke it once.
+func acquireLogReadSlot() func() {
+	logReadSlots <- struct{}{}
+	return func() { <-logReadSlots }
+}
+
+// tailFilteredLines returns up to limit trailing lines accepted by keep
+// (nil keeps every line). It grows a read window from the end of the file until
+// enough lines are collected or the start of the file / maxScanBytes is
+// reached, so it never loads a whole multi-GB log into memory.
+func tailFilteredLines(path string, limit, maxScanBytes int, keep func(string) bool) ([]string, error) {
+	if limit <= 0 {
+		limit = 200
 	}
+	if limit > maxLogTailLines {
+		limit = maxLogTailLines
+	}
+	if maxScanBytes <= 0 {
+		maxScanBytes = maxLogTailScanBytes
+	}
+
+	release := acquireLogReadSlot()
+	defer release()
+
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -139,31 +178,65 @@ func readAllLogLines(path string, maxLines int) ([]string, error) {
 	}
 	defer f.Close()
 
-	var lines []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-		if len(lines) > maxLines {
-			lines = lines[len(lines)-maxLines:]
-		}
-	}
-	if err := sc.Err(); err != nil {
+	fi, err := f.Stat()
+	if err != nil {
 		return nil, err
 	}
-	return lines, nil
+	size := fi.Size()
+	if size <= 0 {
+		return nil, nil
+	}
+
+	window := int64(64 << 10)
+	if window > size {
+		window = size
+	}
+	for {
+		if window > size {
+			window = size
+		}
+		if window > int64(maxScanBytes) {
+			window = int64(maxScanBytes)
+		}
+		start := size - window
+		buf := make([]byte, window)
+		if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+			return nil, err
+		}
+		lines := splitTailWindow(buf, start > 0)
+		if keep != nil && len(lines) > 0 {
+			filtered := make([]string, 0, len(lines))
+			for _, line := range lines {
+				if keep(line) {
+					filtered = append(filtered, line)
+				}
+			}
+			lines = filtered
+		}
+		if len(lines) >= limit || start == 0 || window >= int64(maxScanBytes) {
+			if len(lines) > limit {
+				lines = lines[len(lines)-limit:]
+			}
+			return lines, nil
+		}
+		window *= 4
+	}
 }
 
-func filterParsableAccessLines(lines []string) []string {
-	if len(lines) == 0 {
-		return lines
+// splitTailWindow splits a raw tail window into lines. When the window starts
+// mid-file (start > 0), the first element is a partial line and is dropped.
+func splitTailWindow(buf []byte, dropPartialFirst bool) []string {
+	if len(buf) == 0 {
+		return nil
 	}
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if _, ok := parseAccessLine(line); ok {
-			out = append(out, line)
-		}
+	raw := strings.Split(string(buf), "\n")
+	if len(raw) > 0 && raw[len(raw)-1] == "" {
+		raw = raw[:len(raw)-1]
 	}
-	return out
+	if dropPartialFirst && len(raw) > 0 {
+		raw = raw[1:]
+	}
+	return raw
 }
 
 func filterIngressAccessLines(lines []string) []string {
@@ -179,15 +252,37 @@ func filterIngressAccessLines(lines []string) []string {
 	return out
 }
 
+// tailSinceOffset reads new bytes after q.Offset in bounded chunks. It returns
+// the offset after the last complete line it consumed so the caller can catch
+// up on the next poll without ever loading the rest of the file at once.
 func tailSinceOffset(path string, q LogQuery) (LogResult, error) {
-	size, err := fileSize(path)
+	return tailSinceOffsetWithBudget(path, q, maxLogIncrementalBytes)
+}
+
+func tailSinceOffsetWithBudget(path string, q LogQuery, maxBytes int) (LogResult, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxLogIncrementalBytes
+	}
+	release := acquireLogReadSlot()
+	defer release()
+
+	fi, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return LogResult{}, nil
 		}
 		return LogResult{}, err
 	}
-	if q.Offset >= size {
+	size := fi.Size()
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > size {
+		// The log was truncated or rotated while the caller held a stale offset.
+		offset = 0
+	}
+	if offset >= size {
 		return LogResult{Offset: size}, nil
 	}
 	f, err := os.Open(path)
@@ -198,26 +293,83 @@ func tailSinceOffset(path string, q LogQuery) (LogResult, error) {
 		return LogResult{}, fmt.Errorf("open log %s: %w", path, err)
 	}
 	defer f.Close()
-	if _, err := f.Seek(q.Offset, io.SeekStart); err != nil {
+
+	// If the offset points into the middle of a line (for example the writer was
+	// between writes), skip the rest of that fragment so callers never receive a
+	// partial line. Offsets returned by this package always point at a line
+	// boundary or 0, so this only applies to externally supplied offsets.
+	if offset > 0 {
+		prev := []byte{0}
+		if _, err := f.ReadAt(prev, offset-1); err != nil && err != io.EOF {
+			return LogResult{}, err
+		}
+		if prev[0] != '\n' {
+			offset, err = skipLogLineRemainder(f, offset, size, int64(maxBytes))
+			if err != nil {
+				return LogResult{}, err
+			}
+			if offset >= size {
+				return LogResult{Offset: offset}, nil
+			}
+		}
+	}
+
+	readLen := int64(maxBytes)
+	if remain := size - offset; remain < readLen {
+		readLen = remain
+	}
+	buf := make([]byte, readLen)
+	if _, err := f.ReadAt(buf, offset); err != nil && err != io.EOF {
 		return LogResult{}, err
 	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return LogResult{}, err
+
+	// Consume only complete lines; leave a trailing partial line for the next poll.
+	consumed := int64(0)
+	if idx := bytes.LastIndexByte(buf, '\n'); idx >= 0 {
+		consumed = int64(idx) + 1
 	}
-	raw := strings.Split(string(data), "\n")
-	if len(raw) > 0 && raw[len(raw)-1] == "" {
-		raw = raw[:len(raw)-1]
+	var raw []string
+	if consumed > 0 {
+		raw = strings.Split(string(buf[:consumed]), "\n")
+		if len(raw) > 0 && raw[len(raw)-1] == "" {
+			raw = raw[:len(raw)-1]
+		}
 	}
-	// First fragment after a byte offset may be a partial line; drop it.
-	if q.Offset > 0 && len(raw) > 0 {
-		raw = raw[1:]
+	nextOffset := offset + consumed
+	if consumed == 0 && readLen == int64(maxBytes) && offset+readLen < size {
+		// A single line is larger than the per-request budget; skip past it so
+		// the poll cannot stall forever on it.
+		nextOffset, err = skipLogLineRemainder(f, offset, size, int64(maxBytes))
+		if err != nil {
+			return LogResult{}, err
+		}
 	}
 	out := filterLines(raw, q)
 	if q.Limit > 0 && len(out) > q.Limit {
 		out = out[len(out)-q.Limit:]
 	}
-	return LogResult{Lines: normalizeLogLines(out), Count: len(out), Offset: size}, nil
+	return LogResult{Lines: normalizeLogLines(out), Count: len(out), Offset: nextOffset}, nil
+}
+
+// skipLogLineRemainder advances offset to the first byte after the next newline,
+// scanning at most maxSkip bytes. It returns end (or size) when no newline is
+// found.
+func skipLogLineRemainder(f *os.File, offset, size, maxSkip int64) (int64, error) {
+	if offset >= size {
+		return size, nil
+	}
+	end := offset + maxSkip
+	if end > size {
+		end = size
+	}
+	buf := make([]byte, end-offset)
+	if _, err := f.ReadAt(buf, offset); err != nil && err != io.EOF {
+		return offset, err
+	}
+	if idx := bytes.IndexByte(buf, '\n'); idx >= 0 {
+		return offset + int64(idx) + 1, nil
+	}
+	return end, nil
 }
 
 func normalizeLogLines(lines []string) []string {
@@ -261,31 +413,17 @@ func LogFileSize(path string) (int64, error) {
 	return size, err
 }
 
+// tailLogFile returns up to limit trailing lines of path using a bounded tail
+// read (see tailFilteredLines). It used to scan the entire file into memory,
+// which turned large access logs into multi-GB allocations.
 func tailLogFile(path string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("open log %s: %w", path, err)
+	if limit > maxLogTailLines {
+		limit = maxLogTailLines
 	}
-	defer f.Close()
-
-	var lines []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	if len(lines) > limit {
-		lines = lines[len(lines)-limit:]
-	}
-	return lines, nil
+	return tailFilteredLines(path, limit, maxLogTailScanBytes, nil)
 }
 
 // DistinctHosts extracts unique host values from the access log (last 5000 lines).
@@ -294,26 +432,9 @@ func (l *Logs) DistinctHosts() ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
-	f, err := os.Open(path)
+	allLines, err := tailLogFile(path, 5000)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("open log %s: %w", path, err)
-	}
-	defer f.Close()
-
-	// tail last 5000 lines
-	var allLines []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		allLines = append(allLines, sc.Text())
-	}
-	if err := sc.Err(); err != nil {
 		return nil, err
-	}
-	if len(allLines) > 5000 {
-		allLines = allLines[len(allLines)-5000:]
 	}
 
 	seen := make(map[string]struct{})
